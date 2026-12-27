@@ -491,7 +491,10 @@ class SyncEngine {
       final RemoteRecord last = records.last;
       since = last.updatedAt;
       afterId = last.recordId;
-      if (advanceCursor) await _saveCursor(since, afterId);
+      // 以 pullCursor 的计算结果为准：forceFullPull + advanceCursorAfterFull
+      // 时调用方传入的 advanceCursor 为 false，但全量对账完成后仍须推进游标，
+      // 避免后续每轮定时同步从 since=0 重复全量拉取。
+      if (start.advanceCursor) await _saveCursor(since, afterId);
 
       // 不足一批说明已经拉到末尾
       if (records.length < Env.syncPullBatchSize) break;
