@@ -51,7 +51,8 @@ void main() {
       amountMinor: 1200,
       accountId: '现金',
       categoryId: cat.id,
-      occurredAt: DateTime(now.year, now.month, 15, 9, 30).millisecondsSinceEpoch,
+      occurredAt:
+          DateTime(now.year, now.month, 15, 9, 30).millisecondsSinceEpoch,
       note: '十五号午饭',
     );
   });
@@ -119,6 +120,60 @@ void main() {
     expect(find.text(monthLabel), findsNothing);
     expect(find.text('筛选(1)'), findsOneWidget, reason: '条件数与筛选页「查询(条件1个)」同口径');
     expect(find.text('十五号午饭'), findsOneWidget);
+    await disposePage(tester);
+  });
+
+  testWidgets('筛选后统计卡金额与明细同步（只算筛选出的流水）', (tester) async {
+    final DateTime now = DateTime.now();
+    final List<Category> cats =
+        await db.categoriesDao.watchAll('default').first;
+    final Category cat = cats.firstWhere(
+      (Category c) => c.type == CategoryType.expense && c.deleted == false,
+    );
+    // 再补一笔大额支出 50000 分（¥500.00）。setUp 已有一笔 1200 分（¥12.00）。
+    await TransactionRepository(db).add(
+      bookId: 'default',
+      type: TxnType.expense,
+      amountMinor: 50000,
+      accountId: '现金',
+      categoryId: cat.id,
+      occurredAt:
+          DateTime(now.year, now.month, 16, 10, 0).millisecondsSinceEpoch,
+      note: '十六号大额',
+    );
+
+    // 金额区间筛选：只保留 ≥40000 分的那笔（十六号大额），过滤掉 1200 分。
+    final LedgerAdvancedFilter filter = LedgerAdvancedFilter(minMinor: 40000);
+    await tester.binding.setSurfaceSize(const Size(414, 896));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          appDatabaseProvider.overrideWithValue(db),
+          ledgerAdvancedFilterProvider.overrideWith((Ref ref) => filter),
+        ],
+        child: MaterialApp(
+          theme: AppThemeData.light,
+          home: const LedgerPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 明细只剩一笔大额。
+    expect(find.text('十六号大额'), findsOneWidget);
+    expect(find.text('十五号午饭'), findsNothing);
+    // 统计卡「月支出」必须是筛选后的 ¥500.00，而不是全量 ¥512.00。
+    final String prefix = '${now.year}年${now.month}月';
+    expect(
+      find.text('$prefix支出 ¥500.00'),
+      findsOneWidget,
+      reason: '筛选后统计卡金额必须同步为筛选出的流水合计（修复前仍是全量）',
+    );
+    expect(find.text('$prefix支出 ¥512.00'), findsNothing);
+    // 日分组头「N笔」旁同步显示筛选后该日净额（本例只有一笔 ¥500 支出）。
+    expect(find.text('1笔'), findsWidgets);
+    expect(find.text('-¥500.00'), findsOneWidget);
     await disposePage(tester);
   });
 

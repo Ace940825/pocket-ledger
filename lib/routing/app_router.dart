@@ -412,6 +412,7 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
           final int? initialAmountMinor;
           final String? initialNote;
           final String? initialTransferToAccountId;
+          final String? copyFromTxnId;
           final VoidCallback? onSaved;
           if (extra is RecordSheetLaunchArgs) {
             initialTab = extra.initialTab;
@@ -422,6 +423,7 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
             initialAmountMinor = extra.initialAmountMinor;
             initialNote = extra.initialNote;
             initialTransferToAccountId = extra.initialTransferToAccountId;
+            copyFromTxnId = extra.copyFromTxnId;
             onSaved = extra.onSaved;
           } else if (extra is RecordTab) {
             initialTab = extra;
@@ -432,6 +434,7 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
             initialAmountMinor = null;
             initialNote = null;
             initialTransferToAccountId = null;
+            copyFromTxnId = null;
             onSaved = null;
           } else {
             initialTab = RecordTab.expense;
@@ -442,6 +445,7 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
             initialAmountMinor = null;
             initialNote = null;
             initialTransferToAccountId = null;
+            copyFromTxnId = null;
             onSaved = null;
           }
           return RecordSheet(
@@ -453,6 +457,7 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
             initialAmountMinor: initialAmountMinor,
             initialNote: initialNote,
             initialTransferToAccountId: initialTransferToAccountId,
+            copyFromTxnId: copyFromTxnId,
             onSaved: onSaved,
           );
         },

@@ -281,11 +281,15 @@ class TransactionTile extends ConsumerWidget {
                           : MoneyText(
                               Money.fromMinor(signedMinor.abs()),
                               signed: false,
+                              // MoneyText 按正负号自动取色；这里展示的是绝对值，
+                              // 必须显式按交易类型给色，否则支出会被当正数染成收入绿。
                               color: fullyReimbursed
                                   ? Theme.of(context)
                                       .colorScheme
                                       .onSurfaceVariant
-                                  : null,
+                                  : transaction.type == TxnType.expense
+                                      ? AppPalette.expense
+                                      : AppPalette.income,
                               style: fullyReimbursed
                                   ? TextStyle(
                                       decoration: TextDecoration.lineThrough,

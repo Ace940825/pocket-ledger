@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
@@ -14,12 +12,13 @@ import '../../../../shared/widgets/line_icon_map.dart';
 import '../../../../shared/widgets/sheet_scaffold.dart';
 import '../../../../theme/app_colors.dart';
 import '../../../record/presentation/account_picker_sheet.dart';
+import '../../../record/presentation/record_sheet.dart';
 import '../../providers/ledger_providers.dart';
 
 /// 流水行统一滑动手势（全应用流水列表共用）。
 ///
 /// - 左滑（endActionPane）：迁移 / 编辑 / 删除
-/// - 右滑（startActionPane）：复制
+/// - 右滑（startActionPane）：复制（进「记一笔」预填原流水，保存前不落库）
 /// - 点击行本身弹明细弹窗（由 child 的 onTap 承担，本组件不处理点击）。
 /// - 互斥：同一列表同时只允许一行滑开——列表需用 [TxnSlidableGroup]
 ///   包一层（内部为 SlidableAutoCloseBehavior），打开新行时旧行自动滑回。
@@ -76,7 +75,7 @@ class TxnSlidable extends ConsumerWidget {
             icon: Icons.content_copy,
             semanticLabel: '复制',
             color: AppPalette.primary,
-            onPressed: () => _copy(context, ref),
+            onPressed: () => _copy(context),
           ),
         ],
       ),
@@ -120,47 +119,20 @@ class TxnSlidable extends ConsumerWidget {
     }
   }
 
-  /// 复制：以原流水为模板立即新增一笔（发生时间取当前时刻）。
+  /// 复制：跳进「记一笔」并预填原流水，由用户确认/修改后再保存。
   ///
+  /// 之前是后台直接 add 一笔（时间取当前时刻），列表里看不到变化、像没反应；
+  /// 现在改为把原流水作为模板带入记一笔表单，避免误生成账单。
   /// 仅限普通记账（ledger）与转账（transfer）流水——借还/投资/报销/退款等
   /// 专属模块流水由各模块仓储管理，直接复制会缺关联数据。
-  Future<void> _copy(BuildContext context, WidgetRef ref) async {
+  Future<void> _copy(BuildContext context) async {
     final bool copyable = txn.sourceModule == SourceModule.ledger ||
         txn.sourceModule == SourceModule.transfer;
     if (!copyable) {
       if (context.mounted) showAppToast(context, '该流水由专属模块管理，不支持复制');
       return;
     }
-    try {
-      await ref.read(transactionRepositoryProvider).add(
-            bookId: txn.bookId,
-            type: txn.type,
-            amountMinor: txn.amountMinor,
-            accountId: txn.accountId,
-            occurredAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-            toAccountId: txn.toAccountId,
-            categoryId: txn.categoryId,
-            note: txn.note,
-            currency: txn.currency,
-            sourceModule: txn.type == TxnType.transfer
-                ? SourceModule.transfer
-                : SourceModule.ledger,
-            feeMinor: txn.feeMinor,
-            discountMinor: txn.discountMinor,
-            tags: _decodeJsonList(txn.tags),
-            excludeFromStats: txn.excludeFromStats,
-            excludeFromBudget: txn.excludeFromBudget,
-            isReimbursable: txn.isReimbursable,
-            reimbursementAccountId: txn.reimbursementAccountId,
-            attachmentUrls: _decodeJsonList(txn.attachmentUrls),
-            latitude: txn.latitude,
-            longitude: txn.longitude,
-            placeName: txn.placeName,
-          );
-      if (context.mounted) showAppToast(context, '已复制');
-    } on AppFailure catch (e) {
-      if (context.mounted) showAppToast(context, e.message);
-    }
+    await openRecordSheet(context, copyFromTxnId: txn.id);
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
@@ -178,18 +150,6 @@ class TxnSlidable extends ConsumerWidget {
     } on AppFailure catch (e) {
       if (context.mounted) showAppToast(context, e.message);
     }
-  }
-
-  /// JSON 数组字符串（tags / attachmentUrls）解码；空/坏数据返回 null。
-  List<String>? _decodeJsonList(String? raw) {
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final Object? v = jsonDecode(raw);
-      if (v is List) return v.cast<String>();
-    } catch (_) {
-      // 容忍脏数据：解码失败按无数据处理。
-    }
-    return null;
   }
 }
 
@@ -245,8 +205,12 @@ class TxnSlideAction extends StatelessWidget {
             border: Border.all(color: color.withValues(alpha: 0.20)),
           ),
           alignment: Alignment.center,
-          child: LineGlyph(icon,
-              size: 24, color: color, semanticLabel: semanticLabel,),
+          child: LineGlyph(
+            icon,
+            size: 24,
+            color: color,
+            semanticLabel: semanticLabel,
+          ),
         ),
       ),
     );

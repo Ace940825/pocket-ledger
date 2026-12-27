@@ -15,12 +15,15 @@ void main() {
   final DateTime yesterday = today.subtract(const Duration(days: 1));
   // 去年同日（跨年样本；2/29 会被 DateTime 归一化为 3/1，
   // 期望值取自同一对象的字段，故仍自洽）。
-  final DateTime lastYearSameDay =
-      DateTime(now.year - 1, now.month, now.day);
+  final DateTime lastYearSameDay = DateTime(now.year - 1, now.month, now.day);
 
-  Widget wrap(DateTime date, {int? count}) => MaterialApp(
+  Widget wrap(DateTime date, {int? count, String? amountText}) => MaterialApp(
         home: Scaffold(
-          body: DayGroupHeader(date: date, count: count),
+          body: DayGroupHeader(
+            date: date,
+            count: count,
+            amountText: amountText,
+          ),
         ),
       );
 
@@ -63,5 +66,26 @@ void main() {
     await tester.pumpWidget(wrap(today, count: 3));
     await tester.pumpAndSettle();
     expect(find.text('3笔'), findsOneWidget);
+  });
+
+  testWidgets('统计金额紧跟笔数，弱显示且不挤掉日期', (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      wrap(lastYearSameDay, count: 3, amountText: '-¥52.00'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('3笔'), findsOneWidget);
+    expect(find.text('-¥52.00'), findsOneWidget);
+    expect(find.text('·'), findsOneWidget);
+    expect(
+      find.text(
+        '${lastYearSameDay.year}年${lastYearSameDay.month}月'
+        '${lastYearSameDay.day}日',
+      ),
+      findsOneWidget,
+      reason: '窄屏 + 跨年长日期下金额也不能把日期挤没',
+    );
+    expect(tester.takeException(), isNull);
   });
 }

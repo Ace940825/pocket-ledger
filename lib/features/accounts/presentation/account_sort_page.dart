@@ -14,18 +14,31 @@ import 'package:pocket_ledger/shared/widgets/money_text.dart';
 import 'package:pocket_ledger/theme/app_colors.dart';
 import 'package:pocket_ledger/theme/app_dimens.dart';
 
+/// 排序页初始列表顺序：严格按 [Account.sortOrder] 升序，不做任何按类别重排。
+///
+/// 关键：[accountsProvider]（DAO `orderBy sortOrder asc`）和 [AccountSortPage._save]
+/// （写全局递增 sortOrder）都以 sortOrder 为唯一顺序来源。若这里再按 `type.category`
+/// 重排，用户跨类别拖好的顺序在保存→重进时就会被打回默认分组序（表现为
+/// 「排序后再次打开按类别重置」）。相同 sortOrder 时保持输入次序，保证稳定。
+List<Account> sortAccountsForSortPage(List<Account> list) {
+  final List<Account> sorted = List<Account>.from(list);
+  // List.sort 在 Dart 中是稳定排序：相同 sortOrder 保留 DAO 返回的既有次序。
+  sorted.sort((Account a, Account b) => a.sortOrder.compareTo(b.sortOrder));
+  return sorted;
+}
+
 /// 资产排序页：扁平列出当前账本**指定范围的账户**（不分资金类/负债类等分组），
-/// 长按拖动调整顺序，点底部「保存」按分类回写各自的 [Account.sortOrder]。
+/// 长按拖动调整顺序，点底部「保存」把扁平顺序作为全局递增 sortOrder 一次回写。
 ///
 /// 排序范围按进入页区分：
 /// - [filterStatus] == null：从账户页进入，排 active（使用中）账户；
 /// - [filterStatus] == [AccountStatus.hidden]：从隐藏资产页进入，排隐藏账户；
 /// - [filterStatus] == [AccountStatus.sealed]：从封存资产页进入，排封存账户。
 ///
-/// 回写策略：各组内部按 sortOrder 升序展示，组间顺序不影响视觉；故保存时把扁平
-/// 顺序「拆解」回各分类的子序列，分别调用 [AccountsDao.reorder] 重排本组。
-/// 不同状态（active/hidden/sealed）的 sortOrder 序列互不干扰——查询时按 status
-/// 过滤，reorder 只更新当前列表内账户的 sortOrder 值。
+/// 回写策略：整列写全局递增 sortOrder（0,1,2…），完整保留跨类别的自定义顺序。
+/// 账户页列表与记一笔的账户选择器都按 sortOrder 升序展示，因此两处顺序一致。
+/// 不同状态（active/hidden/sealed）查询时按 status 过滤，reorder 只更新当前
+/// 列表内账户的 sortOrder 值，序列互不干扰。
 class AccountSortPage extends ConsumerStatefulWidget {
   const AccountSortPage({super.key, this.filterStatus});
 
@@ -42,26 +55,7 @@ class _AccountSortPageState extends ConsumerState<AccountSortPage> {
   List<Account>? _items;
   bool _saving = false;
 
-  /// 扁平列表初始的「分类先后顺序」，与账户页默认分组顺序一致：
-  /// 资金类 → 负债类 → 投资类 → 应收类 → 应付类。
-  static const Map<AccountCategory, int> _categoryRank = <AccountCategory, int>{
-    AccountCategory.capital: 0,
-    AccountCategory.debt: 1,
-    AccountCategory.investment: 2,
-    AccountCategory.receivable: 3,
-    AccountCategory.payable: 4,
-  };
-
-  List<Account> _initList(List<Account> list) {
-    final List<Account> sorted = List<Account>.from(list);
-    sorted.sort((Account a, Account b) {
-      final int ra = _categoryRank[a.type.category] ?? 99;
-      final int rb = _categoryRank[b.type.category] ?? 99;
-      if (ra != rb) return ra.compareTo(rb);
-      return a.sortOrder.compareTo(b.sortOrder);
-    });
-    return sorted;
-  }
+  List<Account> _initList(List<Account> list) => sortAccountsForSortPage(list);
 
   Future<void> _save() async {
     if (_items == null || _items!.isEmpty) {

@@ -13,6 +13,8 @@ import '../../theme/app_dimens.dart';
 ///
 /// [date] 传该组任一流水的本地日期即可（组件内只取年月日）；
 /// [count] 为该日流水笔数，传 null 则不显示右侧计数。
+/// [amountText] 为该日统计金额（如 `-¥52.00`），紧跟在笔数后以弱色调显示；
+/// 传 null 则不显示，保证纯转账分组不出现无意义金额。
 /// [padding] 可覆盖默认外边距（默认值按账单明细页的全宽滚动容器设计；
 /// 若外层列表自带水平 padding，请传入不含水平方向的 padding）。
 class DayGroupHeader extends StatelessWidget {
@@ -20,6 +22,7 @@ class DayGroupHeader extends StatelessWidget {
     super.key,
     required this.date,
     this.count,
+    this.amountText,
     this.padding = const EdgeInsets.fromLTRB(
       AppDimens.lg,
       AppDimens.md,
@@ -30,6 +33,7 @@ class DayGroupHeader extends StatelessWidget {
 
   final DateTime date;
   final int? count;
+  final String? amountText;
   final EdgeInsetsGeometry padding;
 
   /// UTC 毫秒 → 本地日期（只保留年月日）。供调用方做同日判断/取组日期，
@@ -47,6 +51,9 @@ class DayGroupHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 局部变量才能让空值提升生效（字段 getter 不可提升）。
+    final int? count = this.count;
+    final String? amountText = this.amountText;
     final DateTime now = DateTime.now();
     final DateTime day = DateTime(date.year, date.month, date.day);
     final DateTime today0 = DateTime(now.year, now.month, now.day);
@@ -74,13 +81,40 @@ class DayGroupHeader extends StatelessWidget {
             ),
           ),
           const Spacer(),
-          if (count != null)
-            Text(
-              '$count笔',
-              style: TextStyle(
-                fontSize: 12,
-                color: context.forest.onSurfaceVariant,
-              ),
+          if (count != null || amountText != null)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (count != null)
+                  Text(
+                    '$count笔',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.forest.onSurfaceVariant,
+                    ),
+                  ),
+                if (count != null && amountText != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Text(
+                      '·',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: context.forest.onSurfaceVariant
+                            .withValues(alpha: 0.5),
+                      ),
+                    ),
+                  ),
+                if (amountText != null)
+                  Text(
+                    amountText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.forest.onSurfaceVariant
+                          .withValues(alpha: 0.78),
+                    ),
+                  ),
+              ],
             ),
         ],
       ),

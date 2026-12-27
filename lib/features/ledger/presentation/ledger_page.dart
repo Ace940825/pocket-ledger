@@ -21,6 +21,7 @@ import '../../../theme/app_colors.dart';
 import '../../categories/providers/categories_providers.dart';
 import '../../record/providers/recording_settings_provider.dart';
 import '../providers/ledger_providers.dart';
+import 'day_group_amount.dart';
 import 'ledger_filter_page.dart';
 import 'transaction_detail_sheet.dart';
 import 'widgets/transaction_tile.dart';
@@ -110,8 +111,6 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
     final LedgerPeriod period = ref.watch(ledgerPeriodProvider);
     final AsyncValue<List<Transaction>> txnsAsync =
         ref.watch(periodTransactionsProvider);
-    final AsyncValue<int> income = ref.watch(periodIncomeProvider);
-    final AsyncValue<int> expense = ref.watch(periodExpenseProvider);
     final LedgerAdvancedFilter? advFilter =
         ref.watch(ledgerAdvancedFilterProvider);
 
@@ -130,13 +129,19 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
         loading: () => const LoadingState(),
         error: (Object e, StackTrace? s) => Center(child: Text('加载失败：$e')),
         data: (List<Transaction> all) {
-          final _PeriodStats stats = _PeriodStats.from(all);
           final Map<String, Category> catById = <String, Category>{
             for (final Category c
                 in ref.watch(allCategoriesProvider).value ?? const <Category>[])
               c.id: c,
           };
           final List<Transaction> list = _applyFilter(all, advFilter, catById);
+          // 统计卡 / 结余卡必须与明细同源：都用筛选后的 list 计算，
+          // 否则筛选后明细变少、上方金额却仍是全量（DAO provider 未带筛选条件）。
+          // 口径与 watchTotalInRange 一致：排除不计收支项与转账，
+          // 支出按实付（amount − discount），收入按 amount（与 _PeriodStats 一致）。
+          final _PeriodStats stats = _PeriodStats.from(list);
+          final int filteredIncome = stats.incomeTotal;
+          final int filteredExpense = stats.expenseTotal;
           if (_sortByAmount) {
             // 按金额（实付口径）降序；并列时按时间倒序兜底。
             list.sort((Transaction a, Transaction b) {
@@ -156,11 +161,21 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
                 ),
                 // ── 统计卡：周期收支 + 选中日/月摘要 + 支出柱状图 ──
                 SliverToBoxAdapter(
-                  child: _statsCard(context, stats, income, expense, period),
+                  child: _statsCard(
+                    context,
+                    stats,
+                    filteredIncome,
+                    filteredExpense,
+                    period,
+                  ),
                 ),
                 // ── 周期结余 / 日均支出卡 ──
                 SliverToBoxAdapter(
-                  child: _balanceCard(income, expense, period),
+                  child: _balanceCard(
+                    filteredIncome,
+                    filteredExpense,
+                    period,
+                  ),
                 ),
                 // ── 账单明细节头 + 排序胶囊 ──
                 SliverToBoxAdapter(child: _detailHeader(list.length)),
@@ -281,9 +296,8 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
                   LineGlyph(
                     Icons.tune,
                     size: 18,
-                    color: active
-                        ? AppPalette.ctaGreen
-                        : context.forest.onSurface,
+                    color:
+                        active ? AppPalette.ctaGreen : context.forest.onSurface,
                   ),
                   const SizedBox(width: 4),
                   Text(
@@ -314,14 +328,12 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
   Widget _statsCard(
     BuildContext context,
     _PeriodStats stats,
-    AsyncValue<int> income,
-    AsyncValue<int> expense,
+    int incomeMinor,
+    int expenseMinor,
     LedgerPeriod period,
   ) {
     final ThemeData theme = Theme.of(context);
     final String prefix = period.prefix;
-    final int expenseMinor = expense.valueOrNull ?? 0;
-    final int incomeMinor = income.valueOrNull ?? 0;
     final bool monthly = _useMonthlyBars(period);
 
     // 选中桶：手动选且在周期内 → 用之；否则默认「最近有账目」的日 / 月。
@@ -406,8 +418,7 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
     bool enabled = true,
     VoidCallback? onTap,
   }) {
-    final Color textColor =
-        enabled ? color : context.forest.onSurfaceVariant;
+    final Color textColor = enabled ? color : context.forest.onSurfaceVariant;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
@@ -420,9 +431,7 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
               width: 8,
               height: 8,
               decoration: BoxDecoration(
-                color: enabled
-                    ? color
-                    : context.forest.onSurfaceVariant,
+                color: enabled ? color : context.forest.onSurfaceVariant,
                 shape: BoxShape.circle,
                 border: enabled
                     ? null
@@ -781,12 +790,11 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
   // ────────────────────── 周期结余 / 日均支出卡 ──────────────────────
 
   Widget _balanceCard(
-    AsyncValue<int> income,
-    AsyncValue<int> expense,
+    int incomeMinor,
+    int expenseMinor,
     LedgerPeriod period,
   ) {
-    final int expenseMinor = expense.valueOrNull ?? 0;
-    final int balanceMinor = (income.valueOrNull ?? 0) - expenseMinor;
+    final int balanceMinor = incomeMinor - expenseMinor;
     final String prefix = period.prefix;
 
     // 日均：周期已结束 → 按全周期；进行中或含今天 → 按已过天数。
@@ -916,23 +924,27 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
     );
   }
 
-  /// 日分组头：左侧「M月d日（今天/昨天）」，右侧「N笔」。
+  /// 日分组头：左侧「M月d日（今天/昨天）」，右侧「N笔 · ±¥金额」。
   /// 视觉已抽为共享组件 [DayGroupHeader]（首页「最近流水」共用），
-  /// 此处仅保留「该日在过滤后列表中的笔数」口径后委托渲染。
+  /// 此处仅保留「该日在过滤后列表中的笔数与净额」口径后委托渲染。
   Widget _dayHeader(int timestamp, List<Transaction> list) {
     final DateTime date = DateTime.fromMillisecondsSinceEpoch(
       timestamp,
       isUtc: true,
     ).toLocal();
 
-    int count = 0;
+    final List<Transaction> group = <Transaction>[];
     for (final Transaction t in list) {
       if (DayGroupHeader.sameDay(t.occurredAt, timestamp)) {
-        count++;
+        group.add(t);
       }
     }
 
-    return DayGroupHeader(date: date, count: count);
+    return DayGroupHeader(
+      date: date,
+      count: group.length,
+      amountText: dayGroupAmountText(group),
+    );
   }
 
   // ──────────────────── 周期选择器（周/月/年/自定义） ────────────────────
@@ -1083,6 +1095,16 @@ class _PeriodStats {
   int expenseOnDay(DateTime day) => dailyExpense[day] ?? 0;
 
   int incomeOnDay(DateTime day) => dailyIncome[day] ?? 0;
+
+  /// 周期收入合计（分）：与 DAO `watchTotalInRange` 的 income 口径一致
+  /// （排除不计收支项与转账，按 amount 计入）。基于筛选后的流水聚合。
+  int get incomeTotal =>
+      dailyIncome.values.fold<int>(0, (int a, int b) => a + b);
+
+  /// 周期支出合计（分）：与 DAO `watchTotalInRange` 的 expense 口径一致
+  /// （排除不计收支项与转账，按实付 amount − discount 计入）。
+  int get expenseTotal =>
+      dailyExpense.values.fold<int>(0, (int a, int b) => a + b);
 
   int expenseInMonth(int year, int month) {
     int sum = 0;

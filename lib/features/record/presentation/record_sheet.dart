@@ -44,6 +44,7 @@ import '../../../features/savings/presentation/savings_page.dart'
     show SavingsGoalTile;
 import '../../../features/savings/providers/savings_providers.dart';
 import '../../../features/settings/providers/sync_settings_providers.dart';
+import '../domain/refund_amount.dart';
 import '../../../providers/app_providers.dart';
 import '../../../routing/app_router.dart';
 import '../../../shared/models/money.dart';
@@ -209,10 +210,14 @@ class RecordSheetLaunchArgs {
     this.initialAmountMinor,
     this.initialNote,
     this.initialTransferToAccountId,
+    this.copyFromTxnId,
     this.onSaved,
   });
   final RecordTab initialTab;
   final String? editLendId;
+
+  /// 复制流水入口：以该流水为模板预填新建表单（不进入编辑模式）。
+  final String? copyFromTxnId;
 
   /// 退款 Tab 预关联的原账单 ID（账单详情卡「退款」键入口）：
   /// 非空时进入退款 Tab 并自动关联该账单，退款金额与账户留空待填。
@@ -256,6 +261,7 @@ Future<void> openRecordSheet(
   int? initialAmountMinor,
   String? initialNote,
   String? initialTransferToAccountId,
+  String? copyFromTxnId,
   VoidCallback? onSaved,
 }) async {
   await context.push<void>(
@@ -269,6 +275,7 @@ Future<void> openRecordSheet(
       initialAmountMinor: initialAmountMinor,
       initialNote: initialNote,
       initialTransferToAccountId: initialTransferToAccountId,
+      copyFromTxnId: copyFromTxnId,
       onSaved: onSaved,
     ),
   );
@@ -288,6 +295,7 @@ class RecordSheet extends ConsumerStatefulWidget {
     this.initialAmountMinor,
     this.initialNote,
     this.initialTransferToAccountId,
+    this.copyFromTxnId,
     this.onSaved,
   });
 
@@ -334,6 +342,12 @@ class RecordSheet extends ConsumerStatefulWidget {
   /// 转账 Tab 预填的转入账户 id（信用卡还款页「还款」键入口）：
   /// 仅普通新建转账模式生效（模板 / 编辑不适用），用户可改。
   final String? initialTransferToAccountId;
+
+  /// 复制模式：以该 ID 的流水为模板预填新建表单。
+  ///
+  /// 与普通编辑（[editTxnId]）的区别：保存走新增而非更新，原流水不动；
+  /// 可用 Tab 保持普通新建的全量集合，日期/金额/账户等先带入再允许用户改。
+  final String? copyFromTxnId;
 
   /// 保存成功回调（[RecordSheetLaunchArgs.onSaved] 透传）：
   /// 任一 Tab 落库成功后触发一次（退款 / 购物清单快速记账等入口联动）；
@@ -562,11 +576,12 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     if (widget.initialTemplate != null) {
       _applyTemplateFields(widget.initialTemplate!);
     }
-    // 购物清单预填：仅普通新建支出模式（模板 / 编辑 / 退款 / 报销
+    // 购物清单预填：仅普通新建支出模式（模板 / 编辑 / 复制 / 退款 / 报销
     // 预关联入口各有自己的回填逻辑，不参与）。
     if (widget.initialTemplate == null &&
         widget.editTxnId == null &&
         widget.editLendId == null &&
+        widget.copyFromTxnId == null &&
         widget.initialTab == RecordTab.expense) {
       final int? preMinor = widget.initialAmountMinor;
       if (preMinor != null && preMinor > 0 && _amount.isEmpty) {
@@ -584,6 +599,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     if (widget.initialTemplate == null &&
         widget.editTxnId == null &&
         widget.editLendId == null &&
+        widget.copyFromTxnId == null &&
         _tab == RecordTab.transfer) {
       final String? preToAccountId = widget.initialTransferToAccountId;
       if (preToAccountId != null && preToAccountId.isNotEmpty) {
@@ -595,6 +611,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     if (widget.initialTemplate == null &&
         widget.editTxnId == null &&
         widget.editLendId == null &&
+        widget.copyFromTxnId == null &&
         widget.refundSourceId == null &&
         widget.refundSourceIds.isEmpty &&
         widget.reimburseSourceId == null &&
@@ -605,8 +622,11 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
         _accountId = defaultAccount;
       }
     }
-    // 编辑模式：异步加载原记录并回填（流水 / 借还二选一）。
-    if (widget.editTxnId != null) {
+    // 编辑/复制模式：异步加载原记录并回填（流水 / 借还二选一）。
+    // 复制走同一套回填逻辑，但 copying=true 时不记 _editingTxn，保存即新增。
+    if (widget.copyFromTxnId != null) {
+      _loadEditingTxn(copying: true);
+    } else if (widget.editTxnId != null) {
       _loadEditingTxn();
     } else if (widget.editLendId != null) {
       _loadEditingLend();
@@ -635,6 +655,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     if (_isEdit ||
         widget.editTxnId != null ||
         widget.editLendId != null ||
+        widget.copyFromTxnId != null ||
         _tab != RecordTab.expense ||
         _locLat != null) {
       return;
@@ -711,9 +732,12 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
   /// 编辑模式：加载原流水并回填表单（金额 / 账户 / 分类 / 日期 / 备注 / 附件），
   /// 按 [TxnType] + [SourceModule] 定位 Tab（退款 / 报销收入也进入对应 Tab），
   /// 加载失败（已删除）直接退出。
-  Future<void> _loadEditingTxn() async {
+  /// [copying]=true 时同一套回填用于「复制」入口：不进入编辑态，保存走新增。
+  Future<void> _loadEditingTxn({bool copying = false}) async {
+    final String? id = copying ? widget.copyFromTxnId : widget.editTxnId;
+    if (id == null) return;
     final Transaction? txn =
-        await ref.read(transactionsDaoProvider).getById(widget.editTxnId!);
+        await ref.read(transactionsDaoProvider).getById(id);
     if (!mounted) return;
     if (txn == null) {
       _toast('流水不存在或已被删除');
@@ -723,7 +747,10 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     // 借还本金流水（sourceModule=lend 且关联借还记录）：编辑应落到借还
     // 记录编辑（金额 / 账户改动经 lendRepository.update 联动本金流水与
     // 余额），而不是按普通收支编辑造成两边数据脱钩。
-    if (txn.sourceModule == SourceModule.lend && txn.relatedId != null) {
+    // 复制入口只放行 ledger/transfer，这里仍保留守卫防止误传 ID。
+    if (!copying &&
+        txn.sourceModule == SourceModule.lend &&
+        txn.relatedId != null) {
       final LendRecord? rec =
           await ref.read(lendRepositoryProvider).getById(txn.relatedId!);
       if (!mounted) return;
@@ -736,16 +763,20 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     // 投资买卖流水：编辑走投资 Tab 全量预填（方向/持仓/数量或金额/单价/
     // 手续费/账户/日期/备注），保存经 investmentRepository.updateTrade
     // 「先回滚旧份额再应用新值」并替换流水，持仓与资金账户两边同步。
-    if (txn.sourceModule == SourceModule.investment && txn.relatedId != null) {
+    if (!copying &&
+        txn.sourceModule == SourceModule.investment &&
+        txn.relatedId != null) {
       if (await _applyInvestmentEdit(txn)) return;
       // 持仓已丢失：继续走下方普通收支编辑兜底。
     }
     final RecordTab tab = switch (txn.type) {
       TxnType.expense => RecordTab.expense,
       TxnType.transfer => RecordTab.transfer,
+      // 复制退款/报销收入时没有原账单关联语义，按普通收入预填。
       TxnType.income => switch (txn.sourceModule) {
-          SourceModule.refund => RecordTab.refund,
-          SourceModule.reimbursement => RecordTab.reimbursement,
+          SourceModule.refund => copying ? RecordTab.income : RecordTab.refund,
+          SourceModule.reimbursement =>
+            copying ? RecordTab.income : RecordTab.reimbursement,
           _ => RecordTab.income,
         },
     };
@@ -757,7 +788,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     }
     final int index = _tabs.indexOf(tab).clamp(0, _tabs.length - 1);
     setState(() {
-      _editingTxn = txn;
+      // 复制模式不记原流水：保存路径据此走「新增」，绝不覆盖原账单。
+      _editingTxn = copying ? null : txn;
       _tab = _tabs[index];
       _tabController.index = index;
       _amount = Money.fromMinor(txn.amountMinor).decimal.toStringAsFixed(2);
@@ -819,7 +851,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     _pageController.jumpToPage(index);
     // 报销收入编辑：反查本笔收入抵扣过的报销台账，回填关联账单与报销账户
     // （纯展示预填；编辑保存走 updateTransaction，不动台账与核销）。
-    if (tab == RecordTab.reimbursement) {
+    // 复制模式下没有编辑台账可回填，跳过。
+    if (!copying && tab == RecordTab.reimbursement) {
       await _loadReimbursementEditLinks(txn.id);
     }
   }
@@ -1080,17 +1113,14 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
 
   /// 退款页实际退款金额（分）。
   ///
-  /// - 全额退款 + 自动：以选中账单金额之和作为退款金额（多选时合并为一条）。
+  /// - 全额退款 + 自动：以选中账单**实付金额**之和作为退款金额（多选时合并为一条）。
   /// - AA 付款 + 自动：按弹窗参数计算——人均 = 原账单总额 ÷ 总AA人数
   ///   （按 [_aaRounding] 取整），本次收款 = 人均 × 本次收款人数；
   ///   在弹窗里手动改过金额则用改后的值。
   /// - 自定义：读取输入框。
   int get _refundAmountMinor {
     if (_refundOriginals.isNotEmpty && _refundAmountAuto) {
-      final int total = _refundOriginals.fold<int>(
-        0,
-        (int sum, Transaction t) => sum + t.amountMinor,
-      );
+      final int total = refundableTotal(_refundOriginals);
       if (_refundMode == RefundMode.aa) {
         return _aaCollectMinor(total);
       }
@@ -1120,10 +1150,9 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
   }
 
   /// 选中账单的原始金额合计（分），用于备注与显示。
-  int get _refundOriginalTotalMinor => _refundOriginals.fold<int>(
-        0,
-        (int sum, Transaction t) => sum + t.amountMinor,
-      );
+  /// 原账单合计按实付口径（amount − discount）：优惠减免不是真实支出，
+  /// 不能按优惠前金额退款，否则多退给用户。
+  int get _refundOriginalTotalMinor => refundableTotal(_refundOriginals);
 
   /// 当前应保存的字符串金额：若存在 pending 运算符，先计算再返回。
   ///
@@ -1378,7 +1407,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
 
           final int originalTotalMinor = _refundOriginalTotalMinor;
           final String originalAmounts = _refundOriginals
-              .map((Transaction t) => Money.fromMinor(t.amountMinor).format())
+              .map((Transaction t) =>
+                  Money.fromMinor(refundableMinor(t)).format())
               .join(' + ');
           final String aaDetail = _refundMode == RefundMode.aa
               ? '，AA：$_aaHeadcount 人${_aaIncludeSelf ? '（含自己）' : '（不含自己）'}'
@@ -1501,9 +1531,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                   .ensureNamed(
                     bookId: bookId,
                     name: verb,
-                    type: borrowIn
-                        ? CategoryType.expense
-                        : CategoryType.income,
+                    type: borrowIn ? CategoryType.expense : CategoryType.income,
                     iconKey: borrowIn ? 'repay_debt' : 'collect_debt',
                     isSystem: true,
                     skipSync: true,
@@ -2668,9 +2696,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
             child: LineIcon(
               icon ?? LineIconKind.star,
               size: 22,
-              color: picked
-                  ? context.forest.onPrimary
-                  : context.forest.onSurface,
+              color:
+                  picked ? context.forest.onPrimary : context.forest.onSurface,
             ),
           ),
         ],
@@ -2864,8 +2891,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     required VoidCallback onActivate,
   }) {
     final bool hasVal = value != null && value.isNotEmpty;
-    final Color fg =
-        hasVal ? ForestGreen.deep : context.forest.onSurface;
+    final Color fg = hasVal ? ForestGreen.deep : context.forest.onSurface;
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 11),
@@ -3247,8 +3273,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                                   style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600,
-                                    color:
-                                        context.forest.onSurface,
+                                    color: context.forest.onSurface,
                                   ),
                                 ),
                               ],
@@ -3371,9 +3396,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                     child: LineGlyph(
                       Icons.account_box_outlined,
                       size: 17,
-                      color: picked
-                          ? context.forest.onPrimary
-                          : _Sage.greenDeep,
+                      color:
+                          picked ? context.forest.onPrimary : _Sage.greenDeep,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -3548,8 +3572,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w600,
-                            color:
-                                context.forest.onSurfaceVariant,
+                            color: context.forest.onSurfaceVariant,
                             letterSpacing: 0.5,
                           ),
                         ),
@@ -3726,9 +3749,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
               LineGlyph(
                 Icons.calculate_outlined,
                 size: 15,
-                color: enabled
-                    ? _Sage.greenDeep
-                    : context.forest.onSurfaceVariant,
+                color:
+                    enabled ? _Sage.greenDeep : context.forest.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
               Text(
@@ -4566,9 +4588,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
               child: LineGlyph(
                 Icons.show_chart_outlined,
                 size: 17,
-                color: picked
-                    ? context.forest.onPrimary
-                    : _Sage.greenDeep,
+                color: picked ? context.forest.onPrimary : _Sage.greenDeep,
               ),
             ),
             const SizedBox(width: 12),
@@ -5316,8 +5336,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                           LineGlyph(
                             Icons.grid_view_outlined,
                             size: 13,
-                            color:
-                                context.forest.onSurfaceVariant,
+                            color: context.forest.onSurfaceVariant,
                           ),
                           const SizedBox(width: 4),
                         ],
@@ -5883,8 +5902,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                             : context.forest.onSurface,
                         // 勾选「完成报销」后金额划掉。
                         decoration: finish ? TextDecoration.lineThrough : null,
-                        decorationColor:
-                            context.forest.onSurfaceVariant,
+                        decorationColor: context.forest.onSurfaceVariant,
                         decorationThickness: 1.6,
                       ),
                     ),
@@ -6585,9 +6603,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: primary
-                  ? context.forest.onPrimary
-                  : context.forest.onSurface,
+              color:
+                  primary ? context.forest.onPrimary : context.forest.onSurface,
             ),
           ),
         ),
@@ -6611,13 +6628,10 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
         DateTime.fromMillisecondsSinceEpoch(txn.occurredAt),
       );
       final String note = (txn.note ?? '').trim();
-      display = '$date · ${Money.fromMinor(txn.amountMinor).format()}'
+      display = '$date · ${Money.fromMinor(refundableMinor(txn)).format()}'
           '${note.isEmpty ? '' : ' · $note'}';
     } else {
-      final int totalMinor = txns.fold<int>(
-        0,
-        (int sum, Transaction t) => sum + t.amountMinor,
-      );
+      final int totalMinor = refundableTotal(txns);
       final String sample = (txns.first.note ?? '').trim();
       display = '共 ${txns.length} 笔，合计 ${Money.fromMinor(totalMinor).format()}'
           '${sample.isEmpty ? '' : ' · $sample 等'}';
@@ -6927,9 +6941,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
             color: selected ? null : context.forest.surface,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: selected
-                  ? Colors.transparent
-                  : context.forest.outline,
+              color: selected ? Colors.transparent : context.forest.outline,
               width: selected ? 0 : 1,
             ),
           ),
@@ -7025,9 +7037,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
-              color: on
-                  ? _Sage.sageB
-                  : context.forest.onSurfaceVariant,
+              color: on ? _Sage.sageB : context.forest.onSurfaceVariant,
             ),
           ),
         ),
@@ -7553,9 +7563,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     final bool active = item.active ?? false;
     // A3 设计稿 .chip：图标恒为深墨深墨线稿色 #3E443A；激活时文字与图标统一切
     // 深绿墨 --deep(#2E6B49) + w700；底/描边为浅绿 soft/softBorder。
-    final Color labelColor = active
-        ? ForestGreen.deep
-        : context.forest.onSurfaceVariant;
+    final Color labelColor =
+        active ? ForestGreen.deep : context.forest.onSurfaceVariant;
     final Color iconColor =
         active ? ForestGreen.deep : context.forest.onSurface;
     return InkWell(
@@ -7568,9 +7577,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
           color: active ? ForestGreen.soft : context.forest.surface,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: active
-                ? ForestGreen.softBorder
-                : context.forest.outline,
+            color: active ? ForestGreen.softBorder : context.forest.outline,
           ),
         ),
         child: Row(
@@ -7980,13 +7987,25 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
   ///
   /// 使用稳定的 [remoteKey]（`$txnId_$index$ext`）保证幂等：重传同一笔会覆盖
   /// 同一对象、URL 不变。离线或单张失败时保留本机路径，不阻断其余图片。
+  ///
+  /// **关键：不能在上传后用 `mounted` 守卫中止写回**。保存成功后记账页会立即
+  /// `pop()`，`mounted` 随即变 false；旧实现因此在上传完成后直接 return，
+  /// 远程 URL 永远写不回数据库，云端长期停留在「本机绝对路径」，换设备 /
+  /// 清缓存拉回即显示破图，表现为「旧数据把缩略图删了」。这里在首个 async
+  /// gap 之前捕获所有依赖，之后一律用局部变量，写回与页面生命周期彻底解耦。
   Future<void> _uploadAttachments(String txnId) async {
     final SyncAdapter adapter = ref.read(syncAdapterProvider);
     if (!await adapter.isAvailable()) return; // 离线：保留本机路径
 
+    final List<String> localPaths = List<String>.of(_attachmentPaths);
     final List<String> finalUrls = <String>[];
-    for (int i = 0; i < _attachmentPaths.length; i++) {
-      final String local = _attachmentPaths[i];
+    for (int i = 0; i < localPaths.length; i++) {
+      final String local = localPaths[i];
+      // 已是远程地址（编辑既有账单 / 上次已上传写回）：无需重复上传。
+      if (isRemoteAttachmentUrl(local)) {
+        finalUrls.add(local);
+        continue;
+      }
       final String ext = p.extension(local).isNotEmpty
           ? p.extension(local).toLowerCase()
           : '.jpg';
@@ -7998,15 +8017,25 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
       }
     }
 
-    if (!mounted) return;
     final Transaction? txn =
         await ref.read(transactionsDaoProvider).getById(txnId);
-    if (txn != null && mounted) {
-      await ref.read(transactionRepositoryProvider).updateTransaction(
-            original: txn,
-            attachmentUrls: finalUrls,
-          );
+    if (txn == null) return;
+    // 云端地址与当前一致则跳过，避免无谓刷新 updatedAt 引发同步抖动。
+    final List<String>? current = parseAttachmentUrls(txn.attachmentUrls);
+    bool unchanged = current != null && current.length == finalUrls.length;
+    if (unchanged) {
+      for (int i = 0; i < finalUrls.length; i++) {
+        if (current![i] != finalUrls[i]) {
+          unchanged = false;
+          break;
+        }
+      }
     }
+    if (unchanged) return;
+    await ref.read(transactionRepositoryProvider).updateTransaction(
+          original: txn,
+          attachmentUrls: finalUrls,
+        );
   }
 
   Future<void> _onAddTag() async {
@@ -8493,8 +8522,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
                       ),
                       indicatorSize: TabBarIndicatorSize.tab,
                       labelColor: context.forest.onPrimary,
-                      unselectedLabelColor:
-                          context.forest.onSurfaceVariant,
+                      unselectedLabelColor: context.forest.onSurfaceVariant,
                       labelStyle: theme.textTheme.bodyMedium?.copyWith(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -8539,7 +8567,11 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
           if (index != _tab.index) {
             _tab = _tabs[index];
             _categoryId = null;
-            _attachmentPaths.clear();
+            // 编辑模式：附件属于被编辑流水本身，切 Tab 不能清掉原附件
+            // （与 _onTabChanged 保持一致，避免拖拽切页把旧缩略图删掉）。
+            if (!_isEdit) {
+              _attachmentPaths.clear();
+            }
             FocusManager.instance.primaryFocus?.unfocus();
             if (mounted) setState(() {});
           }
@@ -8649,9 +8681,7 @@ class _CategoryItem extends StatelessWidget {
           gradient: selected ? context.app.sageGradient : null,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: selected
-                ? Colors.transparent
-                : context.forest.outline,
+            color: selected ? Colors.transparent : context.forest.outline,
           ),
           boxShadow: selected
               ? <BoxShadow>[
@@ -8728,7 +8758,6 @@ class _ViewToggle extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
 
-
     Widget buildOption({
       required bool value,
       required IconData icon,
@@ -8736,8 +8765,9 @@ class _ViewToggle extends StatelessWidget {
     }) {
       final bool selected = listView == value;
       return Material(
-        color:
-            selected ? context.forest.primaryContainer : context.forest.surfaceContainerHighest,
+        color: selected
+            ? context.forest.primaryContainer
+            : context.forest.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(AppDimens.radiusMd),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -8750,13 +8780,17 @@ class _ViewToggle extends StatelessWidget {
                 LineGlyph(
                   icon,
                   size: 16,
-                  color: selected ? context.forest.primary : context.forest.onSurfaceVariant,
+                  color: selected
+                      ? context.forest.primary
+                      : context.forest.onSurfaceVariant,
                 ),
                 const SizedBox(width: 6),
                 Text(
                   label,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    color: selected ? context.forest.primary : context.forest.onSurfaceVariant,
+                    color: selected
+                        ? context.forest.primary
+                        : context.forest.onSurfaceVariant,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
                   ),
                 ),
@@ -9248,9 +9282,7 @@ class _DiscountSheetState extends State<DiscountSheet> {
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
-            color: on
-                ? ForestGreen.deep
-                : context.forest.onSurfaceVariant,
+            color: on ? ForestGreen.deep : context.forest.onSurfaceVariant,
           ),
         ),
       ),
@@ -9452,8 +9484,7 @@ class _DiscountSheetState extends State<DiscountSheet> {
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                             letterSpacing: .3,
-                            color:
-                                context.forest.onSurfaceVariant,
+                            color: context.forest.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 3),
@@ -9993,9 +10024,7 @@ class _ImageSourceSheetState extends State<ImageSourceSheet> {
               style: TextStyle(
                 fontSize: selected ? 15.5 : 14.5,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: selected
-                    ? context.forest.onPrimary
-                    : ForestSage.label,
+                color: selected ? context.forest.onPrimary : ForestSage.label,
                 letterSpacing: selected ? 0.06 : 0.04,
               ),
             ),
@@ -10568,9 +10597,7 @@ class _AaPaymentSheetState extends State<_AaPaymentSheet> {
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-            color: selected
-                ? _Sage.greenDeep
-                : context.forest.onSurfaceVariant,
+            color: selected ? _Sage.greenDeep : context.forest.onSurfaceVariant,
           ),
         ),
       ),
@@ -10604,9 +10631,7 @@ class _AaPaymentSheetState extends State<_AaPaymentSheet> {
             color: selected ? _Sage.greenSoft : context.forest.surface,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: selected
-                  ? _Sage.sageB
-                  : context.forest.outline,
+              color: selected ? _Sage.sageB : context.forest.outline,
               width: selected ? 1.4 : 1,
             ),
           ),
@@ -10615,9 +10640,8 @@ class _AaPaymentSheetState extends State<_AaPaymentSheet> {
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-              color: selected
-                  ? _Sage.greenDeep
-                  : context.forest.onSurfaceVariant,
+              color:
+                  selected ? _Sage.greenDeep : context.forest.onSurfaceVariant,
             ),
           ),
         ),
@@ -11428,9 +11452,7 @@ class _PickerPillBtn extends StatelessWidget {
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
-              color: isPrimary
-                  ? context.forest.onPrimary
-                  : _Sage.greenDeep,
+              color: isPrimary ? context.forest.onPrimary : _Sage.greenDeep,
             ),
           ),
         ),
@@ -11576,9 +11598,7 @@ class _HoldingTile extends StatelessWidget {
                     ? (selected
                         ? context.forest.onPrimary
                         : context.forest.onSurfaceVariant)
-                    : (selected
-                        ? context.forest.onPrimary
-                        : _Sage.greenDeep),
+                    : (selected ? context.forest.onPrimary : _Sage.greenDeep),
                 fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
               ),
             ),
@@ -11604,9 +11624,8 @@ class _HoldingTile extends StatelessWidget {
                     fontSize: 10.5,
                     height: 1.2,
                     fontWeight: FontWeight.w600,
-                    color: selected
-                        ? context.forest.onPrimary
-                        : _Sage.greenDeep,
+                    color:
+                        selected ? context.forest.onPrimary : _Sage.greenDeep,
                   ),
                 ),
               ),

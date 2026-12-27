@@ -19,6 +19,7 @@ import '../../../shared/widgets/section_header.dart';
 import '../../../theme/app_colors.dart';
 import '../../accounts/providers/accounts_providers.dart';
 import '../../budget/providers/budget_providers.dart';
+import '../../ledger/presentation/day_group_amount.dart';
 import '../../ledger/presentation/transaction_detail_sheet.dart';
 import '../../ledger/presentation/widgets/transaction_tile.dart';
 import '../../ledger/presentation/widgets/txn_slidable.dart';
@@ -103,10 +104,14 @@ class HomePage extends ConsumerWidget {
                         )) {
                       count++;
                     }
+                    // 笔数旁的金额只看本组可见流水，口径与账单页统计卡一致。
+                    final List<Transaction> group =
+                        visible.sublist(i, i + count);
                     rows.add(
                       DayGroupHeader(
                         date: DayGroupHeader.localDay(txn.occurredAt),
                         count: count,
+                        amountText: dayGroupAmountText(group),
                         // 首页 ListView 自带水平 padding，去掉组件默认水平边距。
                         padding: const EdgeInsets.only(
                           top: AppDimens.xs,
@@ -120,8 +125,7 @@ class HomePage extends ConsumerWidget {
                       txn: txn,
                       child: TransactionTile(
                         transaction: txn,
-                        onTap: () =>
-                            TransactionDetailSheet.show(context, txn),
+                        onTap: () => TransactionDetailSheet.show(context, txn),
                       ),
                     ),
                   );
@@ -182,7 +186,8 @@ class _SwipeCardsState extends ConsumerState<_SwipeCards> {
   static const int _initialPage = 100002; // 100002 % 4 == 2 → 本月收支卡
 
   // 默认停在「本月收支」卡（children 顺序：0 支出预算 / 1 收入目标 / 2 收支 / 3 资产）。
-  final PageController _pageController = PageController(initialPage: _initialPage);
+  final PageController _pageController =
+      PageController(initialPage: _initialPage);
 
   @override
   void dispose() {

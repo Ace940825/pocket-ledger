@@ -5,6 +5,8 @@ import 'package:pocket_ledger/database/app_database.dart';
 import 'package:pocket_ledger/domain/enums.dart';
 import 'package:pocket_ledger/features/accounts/providers/accounts_providers.dart';
 import 'package:pocket_ledger/features/ledger/presentation/widgets/transaction_tile.dart';
+import 'package:pocket_ledger/shared/widgets/money_text.dart';
+import 'package:pocket_ledger/theme/app_colors.dart';
 
 /// 流水页（`ledger_page` / `home_page`）列表项的退款可见性。
 ///
@@ -63,5 +65,20 @@ void main() {
     await pump(tester, txn(type: TxnType.income));
     expect(find.text('收入'), findsOneWidget);
     expect(find.text('退款'), findsNothing);
+  });
+
+  testWidgets('支出金额用支出色，收入金额用收入色（绝对值展示不按正负号取色）', (WidgetTester tester) async {
+    await pump(tester, txn(type: TxnType.expense));
+    expect(
+      tester.widget<MoneyText>(find.byType(MoneyText)).color,
+      AppPalette.expense,
+      reason: '支出不应被 MoneyText 当成正数染成收入绿',
+    );
+
+    await pump(tester, txn(type: TxnType.income));
+    expect(
+      tester.widget<MoneyText>(find.byType(MoneyText)).color,
+      AppPalette.income,
+    );
   });
 }
