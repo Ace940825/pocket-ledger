@@ -4,9 +4,12 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/app_database.dart';
+import '../features/ledger/data/attachment_backfill.dart';
 import '../features/settings/providers/sync_settings_providers.dart';
 import '../providers/app_providers.dart';
 import 'adapters/offline_adapter.dart';
+import 'sync_adapter.dart';
 
 /// 原生端冷启动自动静默同步引导器。
 ///
@@ -75,6 +78,13 @@ class _NativeAutoSyncBootstrapperState
       await ref.read(syncSettingsProvider.future);
       if (!mounted) return;
       if (ref.read(syncAdapterProvider) is OfflineAdapter) return;
+      // 历史流水里存的是旧安装容器的本机绝对路径 /var/mobile/...，Web 端与
+      // 换机后无法读取。启动静默同步前，先按文件名匹配当前容器内仍存在的原图，
+      // 补传到云端 R2 并改写流水地址为 /api/file/<key>（幂等），使同轮 push
+      // 一并推上云；本机已无文件的历史图片无法恢复，保留原路径。
+      final AppDatabase db = ref.read(appDatabaseProvider);
+      final SyncAdapter adapter = ref.read(syncAdapterProvider);
+      await backfillLocalAttachments(db, adapter);
       await ref.read(syncControllerProvider.notifier).syncNow();
       _lastRun = DateTime.now();
     } catch (_) {
