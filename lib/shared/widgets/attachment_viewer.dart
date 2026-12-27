@@ -34,6 +34,8 @@ bool isRemoteAttachmentUrl(String url) =>
 /// - 其余（本机绝对路径）：原样返回，交由 [FileImage] 处理。
 String resolveAttachmentUrl(String url, String baseUrl) {
   if (url.startsWith('http://') || url.startsWith('https://')) return url;
+  // 本机绝对路径同样以 `/` 开头，不能当相对地址拼接 baseUrl。
+  if (!isRemoteAttachmentUrl(url)) return url;
   final String base = baseUrl.endsWith('/')
       ? baseUrl.substring(0, baseUrl.length - 1)
       : baseUrl;

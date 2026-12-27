@@ -1,12 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:pocket_ledger/core/config/env.dart';
 import 'package:pocket_ledger/core/utils/note_utils.dart';
+import 'package:pocket_ledger/shared/widgets/attachment_viewer.dart';
 import 'package:pocket_ledger/shared/widgets/clay_icon_tile.dart';
 import 'package:pocket_ledger/shared/widgets/confirm_dialog.dart';
 import 'package:pocket_ledger/shared/widgets/hairline_card.dart';
@@ -21,15 +22,18 @@ import '../../../domain/enums.dart';
 import '../../../providers/app_providers.dart';
 import '../../../shared/models/money.dart';
 import '../../../shared/widgets/app_toast.dart';
+import '../../../shared/widgets/line_icon_map.dart';
 import '../../../shared/widgets/line_icons.dart';
 import '../../../theme/app_colors.dart';
 import '../../accounts/providers/accounts_providers.dart';
 import '../../lend/providers/lend_providers.dart';
+import '../../record/domain/refund_amount.dart';
 import '../../record/presentation/record_sheet.dart';
 import '../../record/record_tab.dart';
 import '../../reimbursement/data/reimbursement_repository.dart';
 import '../../reimbursement/presentation/reimbursement_record_sheet.dart';
 import '../../reimbursement/providers/reimbursement_providers.dart';
+import '../../settings/providers/sync_settings_providers.dart';
 import '../providers/ledger_providers.dart';
 import 'widgets/txn_icon.dart';
 
@@ -120,7 +124,7 @@ class TransactionDetailSheet extends ConsumerWidget {
                   if (attachments.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 14),
                     // 卡片二 · 附件
-                    _buildAttachmentCard(context, attachments),
+                    _buildAttachmentCard(context, attachments, ref),
                   ],
                   // 位置：不再单设卡片，合并进「账单」卡备注上方一行。
                   // 借还模块流水（借出本金 / 还债 / 债务消减 / 坏账计提）
@@ -225,29 +229,31 @@ class TransactionDetailSheet extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
                   // 黏土方糖 + 分类色线稿（与流水列表行同款）。
-                  Builder(builder: (BuildContext ctx) {
-                    final Color heroTint = category?.colorValue != null
-                        ? Color(category!.colorValue!)
-                        : switch (transaction.type) {
-                            TxnType.income => AppPalette.income,
-                            TxnType.expense => AppPalette.expense,
-                            TxnType.transfer => AppPalette.transfer,
-                          };
-                    return ClayIconTile(
-                      size: 44,
-                      radius: 14,
-                      color: heroTint,
-                      child: LineIcon(
-                        tileKind,
-                        size: 22,
-                        color: Color.lerp(
-                          heroTint,
-                          ctx.forest.onSurface,
-                          0.22,
-                        )!,
-                      ),
-                    );
-                  },),
+                  Builder(
+                    builder: (BuildContext ctx) {
+                      final Color heroTint = category?.colorValue != null
+                          ? Color(category!.colorValue!)
+                          : switch (transaction.type) {
+                              TxnType.income => AppPalette.income,
+                              TxnType.expense => AppPalette.expense,
+                              TxnType.transfer => AppPalette.transfer,
+                            };
+                      return ClayIconTile(
+                        size: 44,
+                        radius: 14,
+                        color: heroTint,
+                        child: LineIcon(
+                          tileKind,
+                          size: 22,
+                          color: Color.lerp(
+                            heroTint,
+                            ctx.forest.onSurface,
+                            0.22,
+                          )!,
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: GestureDetector(
@@ -442,7 +448,13 @@ class TransactionDetailSheet extends ConsumerWidget {
     );
   }
 
-  Widget _buildAttachmentCard(BuildContext context, List<String> attachments) {
+  Widget _buildAttachmentCard(
+    BuildContext context,
+    List<String> attachments,
+    WidgetRef ref,
+  ) {
+    final String baseUrl =
+        ref.watch(syncSettingsProvider).value?.baseUrl ?? Env.syncBaseUrl;
     return _Card(
       title: '附件',
       child: SingleChildScrollView(
@@ -451,7 +463,8 @@ class TransactionDetailSheet extends ConsumerWidget {
         child: Row(
           spacing: 10,
           children: <Widget>[
-            for (final String src in attachments) _buildPhoto(context, src),
+            for (int i = 0; i < attachments.length; i++)
+              _buildPhoto(context, attachments, i, baseUrl),
           ],
         ),
       ),
@@ -460,20 +473,38 @@ class TransactionDetailSheet extends ConsumerWidget {
 
   /// 卡片二·b · 位置已并入「账单」卡（备注上方一行，见 _buildBillCard）。
 
-  Widget _buildPhoto(BuildContext context, String src) {
-    final Widget image =
-        (src.startsWith('http://') || src.startsWith('https://'))
-            ? Image.network(src, fit: BoxFit.cover)
-            : Image.file(File(src), fit: BoxFit.cover);
-    return ClipRRect(
+  /// 附件缩略图：复用 [resolveImageProvider] 兼容远程绝对地址、云端相对地址
+  /// `/api/file/<key>` 与本机路径；点击打开全屏大图查看器（支持多图左右滑动）。
+  Widget _buildPhoto(
+    BuildContext context,
+    List<String> attachments,
+    int index,
+    String baseUrl,
+  ) {
+    final String src = attachments[index];
+    return InkWell(
+      onTap: () => openImageViewer(context, attachments, index, baseUrl),
       borderRadius: BorderRadius.circular(16),
-      child: Container(
-        width: 76,
-        height: 76,
-        decoration: BoxDecoration(
-          border: Border.all(color: context.forest.outline),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          width: 76,
+          height: 76,
+          decoration: BoxDecoration(
+            border: Border.all(color: context.forest.outline),
+          ),
+          child: Image(
+            image: resolveImageProvider(src, baseUrl),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => Center(
+              child: LineGlyph(
+                Icons.broken_image_outlined,
+                size: 24,
+                color: context.forest.onSurfaceVariant,
+              ),
+            ),
+          ),
         ),
-        child: image,
       ),
     );
   }
@@ -927,8 +958,7 @@ class TransactionDetailSheet extends ConsumerWidget {
                           time,
                           style: TextStyle(
                             fontSize: 11,
-                            color:
-                                context.forest.onSurfaceVariant,
+                            color: context.forest.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -1084,8 +1114,7 @@ class TransactionDetailSheet extends ConsumerWidget {
                           time,
                           style: TextStyle(
                             fontSize: 11,
-                            color:
-                                context.forest.onSurfaceVariant,
+                            color: context.forest.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -1096,7 +1125,8 @@ class TransactionDetailSheet extends ConsumerWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        '-${Money.fromMinor(bill.amountMinor).format()}',
+                        // 源账单金额按实付口径：优惠减免不是真实支出。
+                        '-${Money.fromMinor(refundableMinor(bill)).format()}',
                         style: const TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
@@ -1109,10 +1139,8 @@ class TransactionDetailSheet extends ConsumerWidget {
                           child: Text(
                             '退款 ${Money.fromMinor(refundedMinor).format()}'
                             '=${Money.fromMinor(
-                              (bill.amountMinor -
-                                      bill.discountMinor -
-                                      refundedMinor)
-                                  .clamp(0, bill.amountMinor),
+                              (refundableMinor(bill) - refundedMinor)
+                                  .clamp(0, refundableMinor(bill)),
                             ).format()}',
                             style: const TextStyle(
                               fontSize: 11,
@@ -1559,9 +1587,7 @@ class _SegmentItem extends StatelessWidget {
           style: TextStyle(
             fontSize: 13,
             fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active
-                ? ForestGreen.deep
-                : context.forest.onSurfaceVariant,
+            color: active ? ForestGreen.deep : context.forest.onSurfaceVariant,
           ),
         ),
       ),
