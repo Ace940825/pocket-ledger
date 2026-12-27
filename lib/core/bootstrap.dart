@@ -248,7 +248,7 @@ Future<void> bootstrapData(AppDatabase db) async {
     // 折叠历史重复 op：同一记录多条操作合并为最新一条（修复「待同步累计 3 万+」
     // 虚高计数）。须在 clearSystemCategoryOps 之后，避免被清掉的孤儿 op 复活。
     await db.pendingOpsDao.dedupePendingOps();
-    // 补推本地全部非系统分类（幂等，不依赖 syncedAt），须在清/折叠 op 之后。
+    // 补推从未同步成功的非系统分类（当前时间戳，增量游标必带到），须在清/折叠 op 之后。
     await _enqueueUnsyncedCategories(db);
     return;
   }
@@ -283,7 +283,7 @@ Future<void> bootstrapData(AppDatabase db) async {
   // 期间落账的借还流水 categoryId 悬空（标题退化「支出」、详情「未分类」）。
   // 按备注动词前缀把悬空行重新挂回系统分类。
   await _relinkLendFlowCategories(db);
-  // 补推本地全部非系统分类（幂等，不依赖 syncedAt；须在清/折叠 op 之后）。
+  // 补推从未同步成功的非系统分类（当前时间戳，增量游标必带到；须在清/折叠 op 之后）。
   await _enqueueUnsyncedCategories(db);
 
   // 每日行情刷新（后台、不阻塞启动；任意源失败静默保留旧价）。
@@ -1184,21 +1184,28 @@ Future<void> _reconcileSavingsCurrentMinor(AppDatabase db) async {
 /// 交易（正常入队）携带的 categoryId 在其他设备 / 网页 pull 后大面积悬空，
 /// 流水全部退化显示「未分类」（见网页版问题）。
 ///
-/// 修复：扫描本地未删除的非系统分类（isSystem=false），逐条补入同步队列。
+/// 修复：扫描本地「从未成功同步上云」的非系统分类，逐条补入同步队列。
 ///
-/// 不再以 `syncedAt.isNull()` 作为过滤条件：老库里部分分类的 synced_at 可能被
-/// 历史同步误标为非 null（或云端曾重置），却从未真正落到云端；只看 syncedAt
-/// 会漏掉这些分类，网页端依旧全「未分类」。改为每次启动全量补推非系统分类：
-/// - `enqueue` 按 (target_table, record_id) 先删后插，重复调用无副作用、不堆积；
-/// - 使用分类自身 updatedAt（不制造新的 LWW 时间戳），后端 upsert 仅在
-///   `excluded.updated_at >= sync_records.updated_at` 时接纳，绝不会用旧版本
-///   覆盖云端较新的分类；
-/// - payload 传 null，由 `_buildPayload → syncRowAsJson` 实时读当前行完整字段；
-/// - 排除 isSystem=1：系统分类云端已由各端按需重建，避免多设备随机 id 互相污染。
+/// 关键教训（v1.0.5 / v1.0.6 两轮踩坑）：
+/// - 曾以分类自身的 `c.updatedAt` 作为补推时间戳，但默认分类树写于 10~11 月，
+///   而各设备增量拉取游标早已推进到 12 月；后端按 `updated_at` 落库后，增量
+///   拉取 `since=游标` 会把这些旧时间戳的分类全部跳过 → 网页始终「未分类」。
+/// - 也曾去掉 `syncedAt.isNull()` 改为全量补推，但那样每次冷启动都会刷云端
+///   updated_at，有覆盖其他设备较新分类编辑的 LWW 风险。
+///
+/// 正解：只补推 `syncedAt 为空`（确无云端成功回执）的分类，且用**当前时间**
+/// 作为补推 updatedAt——既保证云端 `updated_at` 一定大于所有现存增量游标、
+/// 增量拉取必带到，又不会触碰已同步分类、不产生 LWW 误覆盖。
+/// `enqueue` 按 (target_table, record_id) 先删后插，重复调用幂等；
+/// payload 传 null，由 `_buildPayload → syncRowAsJson` 实时读当前行完整字段；
+/// 排除 isSystem=1：系统分类云端已由各端按需重建，避免多设备随机 id 互相污染。
 Future<void> _enqueueUnsyncedCategories(AppDatabase db) async {
+  final int now = DateTime.now().toUtc().millisecondsSinceEpoch;
   final List<Category> rows = await (db.select(db.categories)
         ..where((Categories t) =>
-            t.deleted.equals(false) & t.isSystem.equals(false)))
+            t.deleted.equals(false) &
+            t.isSystem.equals(false) &
+            t.syncedAt.isNull()))
       .get();
   for (final Category c in rows) {
     await enqueueSyncOp(
@@ -1206,7 +1213,7 @@ Future<void> _enqueueUnsyncedCategories(AppDatabase db) async {
       table: 'categories',
       recordId: c.id,
       opType: SyncOpType.insert,
-      updatedAt: c.updatedAt,
+      updatedAt: now,
     );
   }
 }
