@@ -248,7 +248,7 @@ Future<void> bootstrapData(AppDatabase db) async {
     // 折叠历史重复 op：同一记录多条操作合并为最新一条（修复「待同步累计 3 万+」
     // 虚高计数）。须在 clearSystemCategoryOps 之后，避免被清掉的孤儿 op 复活。
     await db.pendingOpsDao.dedupePendingOps();
-    // 补推从未同步上云的用户分类树（见下方函数说明），须在清/折叠 op 之后。
+    // 补推本地全部非系统分类（幂等，不依赖 syncedAt），须在清/折叠 op 之后。
     await _enqueueUnsyncedCategories(db);
     return;
   }
@@ -283,7 +283,7 @@ Future<void> bootstrapData(AppDatabase db) async {
   // 期间落账的借还流水 categoryId 悬空（标题退化「支出」、详情「未分类」）。
   // 按备注动词前缀把悬空行重新挂回系统分类。
   await _relinkLendFlowCategories(db);
-  // 补推从未同步上云的用户分类树（须在 clearSystemCategoryOps / dedupePendingOps 之后）。
+  // 补推本地全部非系统分类（幂等，不依赖 syncedAt；须在清/折叠 op 之后）。
   await _enqueueUnsyncedCategories(db);
 
   // 每日行情刷新（后台、不阻塞启动；任意源失败静默保留旧价）。
@@ -1184,18 +1184,21 @@ Future<void> _reconcileSavingsCurrentMinor(AppDatabase db) async {
 /// 交易（正常入队）携带的 categoryId 在其他设备 / 网页 pull 后大面积悬空，
 /// 流水全部退化显示「未分类」（见网页版问题）。
 ///
-/// 修复：扫描本地未删除、syncedAt 为空、非系统分类（isSystem=false）的分类，
-/// 逐条补入同步队列。用分类自身 updatedAt（不制造新的 LWW 时间戳），
-/// payload 传 null 由 [_buildPayload] 实时读当前行（保证字段最新完整）。
-/// 同步成功后 syncMarkSynced 写入 synced_at，下次启动即不再重复入队；
-/// enqueue 本身按 (table, recordId) 去重，重复调用无副作用。
-/// 排除 isSystem=1：系统分类云端已由各端按需重建，避免多设备随机 id 互相污染。
+/// 修复：扫描本地未删除的非系统分类（isSystem=false），逐条补入同步队列。
+///
+/// 不再以 `syncedAt.isNull()` 作为过滤条件：老库里部分分类的 synced_at 可能被
+/// 历史同步误标为非 null（或云端曾重置），却从未真正落到云端；只看 syncedAt
+/// 会漏掉这些分类，网页端依旧全「未分类」。改为每次启动全量补推非系统分类：
+/// - `enqueue` 按 (target_table, record_id) 先删后插，重复调用无副作用、不堆积；
+/// - 使用分类自身 updatedAt（不制造新的 LWW 时间戳），后端 upsert 仅在
+///   `excluded.updated_at >= sync_records.updated_at` 时接纳，绝不会用旧版本
+///   覆盖云端较新的分类；
+/// - payload 传 null，由 `_buildPayload → syncRowAsJson` 实时读当前行完整字段；
+/// - 排除 isSystem=1：系统分类云端已由各端按需重建，避免多设备随机 id 互相污染。
 Future<void> _enqueueUnsyncedCategories(AppDatabase db) async {
   final List<Category> rows = await (db.select(db.categories)
         ..where((Categories t) =>
-            t.deleted.equals(false) &
-            t.isSystem.equals(false) &
-            t.syncedAt.isNull()))
+            t.deleted.equals(false) & t.isSystem.equals(false)))
       .get();
   for (final Category c in rows) {
     await enqueueSyncOp(

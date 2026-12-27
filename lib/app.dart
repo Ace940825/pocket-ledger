@@ -11,6 +11,7 @@ import 'features/ledger/presentation/screenshot_inbox_bootstrapper.dart';
 import 'features/lend/presentation/lend_reminder_bootstrapper.dart';
 import 'routing/app_router.dart';
 import 'sync/cloud_first_bootstrapper.dart';
+import 'sync/native_auto_sync_bootstrapper.dart';
 import 'theme/theme.dart';
 
 class App extends ConsumerWidget {
@@ -36,8 +37,10 @@ class App extends ConsumerWidget {
     // Web 端（离线缓存 + 云端权威）：挂 CloudFirstBootstrapper 负责首轮恢复
     // 云端账本 + 本地写入后台静默推送 + 定时/前台自动同步。
     if (kIsWeb) return CloudFirstBootstrapper(child: app);
-    return ScreenshotInboxBootstrapper(
-      child: LendReminderBootstrapper(child: app),
+    return NativeAutoSyncBootstrapper(
+      child: ScreenshotInboxBootstrapper(
+        child: LendReminderBootstrapper(child: app),
+      ),
     );
   }
 }
