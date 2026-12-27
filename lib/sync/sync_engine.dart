@@ -12,6 +12,7 @@ import '../database/sync_conflict_access.dart';
 import '../database/sync_history_access.dart';
 import '../database/sync_records.dart';
 import '../domain/enums.dart';
+import '../features/categories/data/category_dedupe.dart';
 import 'adapters/offline_adapter.dart';
 import 'conflict_models.dart';
 import 'record_codec.dart';
@@ -179,6 +180,11 @@ class SyncEngine {
         pulled = stats.applied;
         overwrote = stats.overwrote;
       }
+
+      // 拉取后合并「同名同类型同父」的重复分类：本地树与云端树 ID 不同源时，
+      // 同步只会按 ID 追加而不会识别同名类目，导致记一笔出现重复格子。
+      // 合并产生的重定向 / 删除 op 会在下一轮推送收敛到云端与其他设备。
+      await dedupeDuplicateCategories(_db);
 
       final int now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await _storage.write(

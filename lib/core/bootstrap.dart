@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../database/app_database.dart';
 import '../database/sync_enqueue.dart';
 import '../domain/enums.dart';
+import '../features/categories/data/category_dedupe.dart';
 import '../features/categories/data/category_repository.dart';
 import '../features/installment/data/installment_repository.dart';
 import '../features/investment/data/investment_repository.dart';
@@ -250,6 +251,8 @@ Future<void> bootstrapData(AppDatabase db) async {
     await db.pendingOpsDao.dedupePendingOps();
     // 补推从未同步成功的非系统分类（当前时间戳，增量游标必带到），须在清/折叠 op 之后。
     await _enqueueUnsyncedCategories(db);
+    // 合并同名同类型同父的重复分类（本地树与云端树不同 UUID 汇合所致）。
+    await dedupeDuplicateCategories(db);
     return;
   }
   // 已存在账本：兜底修复老版本默认分类缺少图标/颜色的问题（只补空白值）。
@@ -285,6 +288,9 @@ Future<void> bootstrapData(AppDatabase db) async {
   await _relinkLendFlowCategories(db);
   // 补推从未同步成功的非系统分类（当前时间戳，增量游标必带到；须在清/折叠 op 之后）。
   await _enqueueUnsyncedCategories(db);
+  // 合并同名同类型同父的重复分类（本地默认树与云端同步树不同 UUID 汇合所致），
+  // 放在补推之后，使其入队的 delete 能覆盖副本此前可能产生的 insert op。
+  await dedupeDuplicateCategories(db);
 
   // 每日行情刷新（后台、不阻塞启动；任意源失败静默保留旧价）。
   // 内部按「本地日」节流，已今天更新过的持仓跳过，天然每天至多一次。
