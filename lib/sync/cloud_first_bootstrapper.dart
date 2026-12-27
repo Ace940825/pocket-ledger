@@ -19,8 +19,9 @@ import 'sync_options.dart';
 /// 数据与同步的生命周期由本组件统一管理：
 ///
 /// 1. **冷启动分两路**：
-///    - 本地缓存命中（已有账本）→ 界面立即可用（离线可用），随后后台增量
-///      `merge`：先推离线期间积压的 `pending_ops`，再按增量游标拉取其他设备变更；
+///    - 本地缓存命中（已有账本）→ 界面立即可用（离线可用），随后后台
+///      `merge + forceFullPull`：先推离线期间积压的 `pending_ops`，再全量对齐
+///      云端缓存（不依赖可能越过历史记录的增量游标，避免某段日期空白）；
 ///    - 本地为空（首次打开 / 清了站点数据 / 换浏览器）→ 一轮 `pullOnly`
 ///      全量从云端拉回；仅当云端也确实为空（全新共享账本）才在本机初始化
 ///      默认账本/分类并推上云。断网且本地空时不写任何种子，避免联网后重复。
@@ -89,7 +90,7 @@ class _CloudFirstBootstrapperState extends ConsumerState<CloudFirstBootstrapper>
       _bootstrapped = true;
 
       // 先挂后台同步机制，保证离线缓存里的待传写入无论首轮结果如何都能补传。
-      _pendingSub?.cancel();
+      unawaited(_pendingSub?.cancel());
       _pendingSub = ref
           .read(appDatabaseProvider)
           .pendingOpsDao
@@ -116,8 +117,18 @@ class _CloudFirstBootstrapperState extends ConsumerState<CloudFirstBootstrapper>
 
     final List<Book> books = await ref.read(booksDaoProvider).watchAll().first;
     if (books.isNotEmpty) {
-      // 本地缓存命中：立即可用，后台增量对账（推离线积压 + 拉其他设备变更）。
-      await _sync();
+      // 本地缓存命中：界面立即可用，后台先推离线积压，再做一轮**全量对账**。
+      // 不能只依赖增量游标：历史上补推分类 / 刷新云端时间戳等操作会把游标推到
+      // 较新时刻，若某些更早的流水此前尚未落入本地缓存，增量拉取会永久跳过它们
+      // （表现为网页某段时间区间空白）。云端是最终权威，首轮全量对齐一次即可
+      // 保证本地缓存与云端完全一致，之后回到增量同步。
+      await _run(
+        const SyncOptions(
+          direction: SyncDirection.merge,
+          forceFullPull: true,
+          advanceCursorAfterFull: true,
+        ),
+      );
       return;
     }
 

@@ -91,6 +91,7 @@ class SyncOptions {
     this.scope = SyncScope.full,
     this.conflictPolicy = ConflictPolicy.auto,
     this.forceFullPull = false,
+    this.advanceCursorAfterFull = false,
   });
 
   /// 同步方向。
@@ -110,6 +111,13 @@ class SyncOptions {
   /// 并跳过游标推进。
   /// 常规运行（含 Web 离线缓存命中后的后台对账）保持 false，走增量游标。
   final bool forceFullPull;
+
+  /// 与 [forceFullPull] 配合：全量拉取完成后是否把增量游标推进到最新一条。
+  ///
+  /// Web 离线缓存命中后的「一次性全量对账」置 true：既用 since=0 补齐
+  /// 游标越过而缺失的历史记录，又将对账结果记为新游标，避免后续每轮定时
+  /// 同步都重复全量拉取。本地空库首次恢复保持 false（游标本就为空）。
+  final bool advanceCursorAfterFull;
 
   /// 默认全量自动同步（兼容现有 [SyncEngine.run] 行为）。
   static const SyncOptions fullAuto = SyncOptions();

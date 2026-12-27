@@ -73,8 +73,9 @@ class SyncState {
 /// 计算一次 pull 的起始复合游标 `(since, afterId)` 与是否推进游标。
 ///
 /// 抽出为纯函数以便脱离平台通道直接单测（游标本身存在 FlutterSecureStorage）。
-/// - [forceFullPull] 为 true：强制 `since=0, afterId=''` 全量拉取，且不读取、
-///   不推进游标（本地空库从云端完整恢复时用）；
+/// - [forceFullPull] 为 true：强制 `since=0, afterId=''` 全量拉取；是否推进
+///   游标由 [advanceCursorAfterFull] 决定（本地空库首次恢复不推进，Web 缓存
+///   命中的一次性全量对账推进到最新，避免后续重复全量拉取）；
 /// - [advanceCursor] 为 true：按全局增量游标（自动全量同步）；
 /// - 否则：一次性定向同步，从 [scope.fromMs] 起、不推进游标。
 ({int since, String afterId, bool advanceCursor}) pullCursor({
@@ -82,10 +83,15 @@ class SyncState {
   required bool advanceCursor,
   required int lastPulledAt,
   required String lastPulledId,
+  bool advanceCursorAfterFull = false,
   SyncScope? scope,
 }) {
   if (forceFullPull) {
-    return (since: 0, afterId: '', advanceCursor: false);
+    return (
+      since: 0,
+      afterId: '',
+      advanceCursor: advanceCursorAfterFull,
+    );
   }
   if (advanceCursor) {
     return (
@@ -174,7 +180,10 @@ class SyncEngine {
           options.scope,
           advanceCursor: options.scope.isFull && !options.forceFullPull,
           forceFullPull: options.forceFullPull,
-          syncId: syncId,
+          advanceCursorAfterFull: options.advanceCursorAfterFull,
+          // 全量对账（forceFullPull）只为补齐本地缓存、不提供「撤回本次覆盖」，
+          // 不生成回滚点快照，避免上千条记录一次性写入 sync_backups。
+          syncId: options.forceFullPull ? null : syncId,
           conflictPolicy: options.conflictPolicy,
         );
         pulled = stats.applied;
@@ -431,6 +440,7 @@ class SyncEngine {
     SyncScope? scope, {
     bool advanceCursor = true,
     bool forceFullPull = false,
+    bool advanceCursorAfterFull = false,
     String? syncId,
     ConflictPolicy conflictPolicy = ConflictPolicy.auto,
   }) async {
@@ -439,6 +449,7 @@ class SyncEngine {
       advanceCursor: advanceCursor,
       lastPulledAt: forceFullPull ? 0 : await lastPulledAt(),
       lastPulledId: forceFullPull ? '' : await lastPulledId(),
+      advanceCursorAfterFull: advanceCursorAfterFull,
       scope: scope,
     );
     int since = start.since;

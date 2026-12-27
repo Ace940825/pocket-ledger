@@ -53,13 +53,28 @@ void main() {
       expect(c.advanceCursor, isFalse);
     });
 
+    test('Web 缓存命中的全量对账：since=0 全量拉取并推进游标', () {
+      final ({int since, String afterId, bool advanceCursor}) c = pullCursor(
+        forceFullPull: true,
+        advanceCursor: false,
+        advanceCursorAfterFull: true,
+        lastPulledAt: 1700000000000,
+        lastPulledId: 'some-old-id',
+      );
+      expect(c.since, 0);
+      expect(c.afterId, '');
+      expect(c.advanceCursor, isTrue);
+    });
+
     test('SyncOptions 默认 forceFullPull=false，保持原生行为零回归', () {
       expect(const SyncOptions().forceFullPull, isFalse);
+      expect(const SyncOptions().advanceCursorAfterFull, isFalse);
       expect(SyncOptions.fullAuto.forceFullPull, isFalse);
       expect(
         const SyncOptions(
-                forceFullPull: true, direction: SyncDirection.pullOnly)
-            .forceFullPull,
+          forceFullPull: true,
+          direction: SyncDirection.pullOnly,
+        ).forceFullPull,
         isTrue,
       );
     });
