@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -9,6 +10,7 @@ import 'core/config/env.dart';
 import 'features/ledger/presentation/screenshot_inbox_bootstrapper.dart';
 import 'features/lend/presentation/lend_reminder_bootstrapper.dart';
 import 'routing/app_router.dart';
+import 'sync/cloud_first_bootstrapper.dart';
 import 'theme/theme.dart';
 
 class App extends ConsumerWidget {
@@ -20,19 +22,22 @@ class App extends ConsumerWidget {
 
     // 截图收件箱引导器挂在最外层：快捷指令截图 → 识别 → 顶部通知条
     // （Overlay 挂根导航，需在 MaterialApp 外围才能拿到 rootNavigatorKey）。
+    // Web 端跳过：这两个引导器依赖 dart:io 交接文件与本地通知插件，均不可用。
+    final Widget app = MaterialApp.router(
+      title: Env.appName,
+      theme: AppThemeData.light,
+      darkTheme: AppThemeData.dark,
+      themeMode: ThemeMode.system,
+      routerConfig: router,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      debugShowCheckedModeBanner: false,
+    );
+    // Web 端（离线缓存 + 云端权威）：挂 CloudFirstBootstrapper 负责首轮恢复
+    // 云端账本 + 本地写入后台静默推送 + 定时/前台自动同步。
+    if (kIsWeb) return CloudFirstBootstrapper(child: app);
     return ScreenshotInboxBootstrapper(
-      child: LendReminderBootstrapper(
-        child: MaterialApp.router(
-          title: Env.appName,
-          theme: AppThemeData.light,
-          darkTheme: AppThemeData.dark,
-          themeMode: ThemeMode.system,
-          routerConfig: router,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          debugShowCheckedModeBanner: false,
-        ),
-      ),
+      child: LendReminderBootstrapper(child: app),
     );
   }
 }

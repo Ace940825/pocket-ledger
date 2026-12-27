@@ -90,6 +90,7 @@ class SyncOptions {
     this.direction = SyncDirection.merge,
     this.scope = SyncScope.full,
     this.conflictPolicy = ConflictPolicy.auto,
+    this.forceFullPull = false,
   });
 
   /// 同步方向。
@@ -100,6 +101,15 @@ class SyncOptions {
 
   /// 冲突处理策略。
   final ConflictPolicy conflictPolicy;
+
+  /// 强制从云端全量拉取（忽略并清空增量游标）。
+  ///
+  /// 用于「本地库为空、需要一次性从云端完整恢复」的场景：例如 Web 端首次
+  /// 打开、或用户清了浏览器站点数据后本地缓存与游标一并消失，此时按增量
+  /// 拉取会漏掉历史记录。置 true 后 [SyncEngine] 以 `since=0` 拉全量、
+  /// 并跳过游标推进。
+  /// 常规运行（含 Web 离线缓存命中后的后台对账）保持 false，走增量游标。
+  final bool forceFullPull;
 
   /// 默认全量自动同步（兼容现有 [SyncEngine.run] 行为）。
   static const SyncOptions fullAuto = SyncOptions();

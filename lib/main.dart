@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, kProfileMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,8 +11,23 @@ import 'app.dart';
 import 'core/bootstrap.dart';
 import 'core/config/env.dart';
 import 'database/app_database.dart';
+import 'dev/demo_data_seed.dart';
 import 'features/record/providers/recording_settings_provider.dart';
 import 'providers/app_providers.dart';
+
+/// 演示数据注入开关。
+/// - 原生端 debug / profile 模式（VS Code 点绿三角、flutter run 默认）默认开启：
+///   冷启动即注入一整年全模块模拟数据，可直接在模拟器里查看。
+/// - release 构建默认关闭，正式包不污染真实账本。
+/// - Web 端一律关闭：Web 是云端权威的共享账本（本地仅为离线缓存），
+///   若注入演示数据会污染所有共用同一 token/scope 的设备。
+/// - 想看空账本时可用 `flutter run --dart-define=DEMO_SEED=false` 显式关闭。
+/// 注入器按账户名前缀幂等，重复冷启动不会翻倍。
+const bool kSeedDemoData = !kIsWeb &&
+    bool.fromEnvironment(
+      'DEMO_SEED',
+      defaultValue: kDebugMode || kProfileMode,
+    );
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,9 +36,11 @@ Future<void> main() async {
   //    系统相册硬性锁定（选满后其余变灰不可选）。默认的 ACTION_GET_CONTENT
   //    模式会完全忽略 limit，导致可选超 9 张。iOS 端 PHPicker 不受影响，
   //    selectionLimit 一直生效。须在任何 image_picker 调用前设置。
-  final ImagePickerPlatform pickerImpl = ImagePickerPlatform.instance;
-  if (pickerImpl is ImagePickerAndroid) {
-    pickerImpl.useAndroidPhotoPicker = true;
+  if (!kIsWeb) {
+    final ImagePickerPlatform pickerImpl = ImagePickerPlatform.instance;
+    if (pickerImpl is ImagePickerAndroid) {
+      pickerImpl.useAndroidPhotoPicker = true;
+    }
   }
 
   // 1. 预加载 SharedPreferences：既是数据库密钥的备份位，也是记账设置页的
@@ -35,30 +53,48 @@ Future<void> main() async {
   //    卡在启动页），因此读写一律加超时兜底，并在 Keystore 不可用时把
   //    密钥落到 SharedPreferences 备份位——保证同一设备每次启动都用
   //    同一把密钥，否则旧的 SQLCipher 数据库将无法打开。
-  String? dbKey = await _readSecureStorage(Env.databaseKeyStorageKey);
-  if (dbKey != null &&
-      dbKey.isNotEmpty &&
-      appPrefs.containsKey(Env.databaseKeyStorageKey)) {
-    // 主位已恢复：清掉备份位，避免日后两份密钥混淆。
-    await appPrefs.remove(Env.databaseKeyStorageKey);
-  }
-  dbKey ??= appPrefs.getString(Env.databaseKeyStorageKey);
-  if (dbKey == null || dbKey.isEmpty) {
-    dbKey = const Uuid().v4();
-    final bool backedUp = await _writeSecureStorage(
-      Env.databaseKeyStorageKey,
-      dbKey,
-    );
-    if (!backedUp) {
-      await appPrefs.setString(Env.databaseKeyStorageKey, dbKey);
+  //
+  //    Web 端不启用 SQLCipher（无原生加密库，WASM 后端密码被忽略），
+  //    本地离线缓存为明文，跳过安全存储，直接给占位密码即可。
+  String dbKey = 'web-unencrypted';
+  if (!kIsWeb) {
+    String? key = await _readSecureStorage(Env.databaseKeyStorageKey);
+    if (key != null &&
+        key.isNotEmpty &&
+        appPrefs.containsKey(Env.databaseKeyStorageKey)) {
+      // 主位已恢复：清掉备份位，避免日后两份密钥混淆。
+      await appPrefs.remove(Env.databaseKeyStorageKey);
     }
+    key ??= appPrefs.getString(Env.databaseKeyStorageKey);
+    if (key == null || key.isEmpty) {
+      key = const Uuid().v4();
+      final bool backedUp = await _writeSecureStorage(
+        Env.databaseKeyStorageKey,
+        key,
+      );
+      if (!backedUp) {
+        await appPrefs.setString(Env.databaseKeyStorageKey, key);
+      }
+    }
+    dbKey = key;
   }
 
-  // 3. 打开本地加密数据库（SQLCipher）
+  // 3. 打开数据库。
+  //    - 原生：SQLCipher 加密的本地持久库（Local-First，本地为权威）
+  //    - Web：浏览器本地持久化离线缓存（OPFS/IndexedDB，Cloud-First，云端为权威）
   final AppDatabase database = AppDatabase.open(password: dbKey);
 
-  // 4. 首次启动写入默认账本、账户与分类
-  await bootstrapData(database);
+  // 4. 首次启动写入默认账本、账户与分类 / 演示数据注入。
+  //    Web 端跳过：若在这里无条件生成默认分类并入队，会与从云端拉回的
+  //    数据重复；改由 CloudFirstBootstrapper 在首轮确认「本地缓存为空且
+  //    云端也为空」时才初始化一次并推送上云，避免离线误种、重复账本。
+  if (!kIsWeb) {
+    await bootstrapData(database);
+    // 4.5 演示数据注入（原生 debug/profile 默认开启，幂等）。
+    if (kSeedDemoData) {
+      await seedDemoData(database);
+    }
+  }
 
   runApp(
     ProviderScope(

@@ -37,3 +37,11 @@ bucket_name = "pocket-ledger-attachments"
 [vars]
 # 同一 scope 下的所有设备共享数据；多用户可部署多份或用不同 API_TOKEN 区分 scope
 SYNC_SCOPE = "default"
+
+# 网页版静态资产（flutter build web 的产物，路径相对本文件）。
+# 与 Worker 脚本共存：Cloudflare 默认「静态资产优先」，命中文件（/、main.dart.js、
+# sqlite3.wasm、drift_worker.js、assets/*、canvaskit/* 等）直接由边缘返回；
+# 未命中的 /api/* 落到 src/index.ts 的 Hono 路由，同步 API 行为完全不变。
+# 这样网页与同步 API 同域（ace0825.dpdns.org），零 CORS、零新增域名。
+[assets]
+directory = "../build/web"

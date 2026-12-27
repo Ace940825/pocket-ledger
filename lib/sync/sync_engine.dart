@@ -69,6 +69,33 @@ class SyncState {
   }
 }
 
+/// 计算一次 pull 的起始复合游标 `(since, afterId)` 与是否推进游标。
+///
+/// 抽出为纯函数以便脱离平台通道直接单测（游标本身存在 FlutterSecureStorage）。
+/// - [forceFullPull] 为 true：强制 `since=0, afterId=''` 全量拉取，且不读取、
+///   不推进游标（本地空库从云端完整恢复时用）；
+/// - [advanceCursor] 为 true：按全局增量游标（自动全量同步）；
+/// - 否则：一次性定向同步，从 [scope.fromMs] 起、不推进游标。
+({int since, String afterId, bool advanceCursor}) pullCursor({
+  required bool forceFullPull,
+  required bool advanceCursor,
+  required int lastPulledAt,
+  required String lastPulledId,
+  SyncScope? scope,
+}) {
+  if (forceFullPull) {
+    return (since: 0, afterId: '', advanceCursor: false);
+  }
+  if (advanceCursor) {
+    return (
+      since: lastPulledAt,
+      afterId: lastPulledId,
+      advanceCursor: true,
+    );
+  }
+  return (since: scope?.fromMs ?? 0, afterId: '', advanceCursor: false);
+}
+
 /// 一次 pull 的统计。
 class _PullStats {
   const _PullStats({this.applied = 0, this.overwrote = 0, this.suspended = 0});
@@ -144,7 +171,8 @@ class SyncEngine {
       if (options.direction != SyncDirection.pushOnly) {
         final _PullStats stats = await _pull(
           options.scope,
-          advanceCursor: options.scope.isFull,
+          advanceCursor: options.scope.isFull && !options.forceFullPull,
+          forceFullPull: options.forceFullPull,
           syncId: syncId,
           conflictPolicy: options.conflictPolicy,
         );
@@ -389,15 +417,26 @@ class SyncEngine {
   /// [advanceCursor] 为 true 时按全局增量游标推进（自动全量同步）；
   /// 为 false 时（手动定向同步）**不推进游标**，仅做一次性定向拉取。
   ///
+  /// [forceFullPull] 为 true 时强制 `since=0` 全量拉取、且不读写增量游标
+  /// （用于本地空库从云端完整恢复：缓存与游标都被清空时，增量游标无意义）。
+  ///
   /// [syncId] 非 null 时，对「将覆盖本地已有行」的记录打回滚点快照。
   Future<_PullStats> _pull(
     SyncScope? scope, {
     bool advanceCursor = true,
+    bool forceFullPull = false,
     String? syncId,
     ConflictPolicy conflictPolicy = ConflictPolicy.auto,
   }) async {
-    int since = advanceCursor ? await lastPulledAt() : (scope?.fromMs ?? 0);
-    String afterId = advanceCursor ? await lastPulledId() : '';
+    final ({int since, String afterId, bool advanceCursor}) start = pullCursor(
+      forceFullPull: forceFullPull,
+      advanceCursor: advanceCursor,
+      lastPulledAt: forceFullPull ? 0 : await lastPulledAt(),
+      lastPulledId: forceFullPull ? '' : await lastPulledId(),
+      scope: scope,
+    );
+    int since = start.since;
+    String afterId = start.afterId;
 
     final int now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final List<SyncBackupRow> backups = <SyncBackupRow>[];

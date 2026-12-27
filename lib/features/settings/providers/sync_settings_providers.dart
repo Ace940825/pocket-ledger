@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -66,9 +67,16 @@ class SyncSettingsController extends AsyncNotifier<SyncSettings> {
 
     // 未显式关闭（stored=='false'）时：若内置凭据齐全则默认开启云同步；
     // 用户已在设置页显式开启/关闭则以存储值为准。
-    final bool enabled = enabledStored == 'false'
-        ? false
-        : (enabledStored == 'true' ? true : (baseUrl.isNotEmpty && token.isNotEmpty));
+    //
+    // Web 端例外：本地只是云端的一份离线缓存，关闭云同步会让离线改动永远
+    // 无法上传、清缓存即全丢，因此强制开启（只要凭据齐全），忽略历史存储里
+    // 的 enabled=false。
+    final bool configured = baseUrl.isNotEmpty && token.isNotEmpty;
+    final bool enabled = kIsWeb
+        ? configured
+        : (enabledStored == 'false'
+            ? false
+            : (enabledStored == 'true' ? true : configured));
 
     final SyncMode mode = SyncMode.values.firstWhere(
       (SyncMode e) => e.name == modeStored,
@@ -93,8 +101,9 @@ class SyncSettingsController extends AsyncNotifier<SyncSettings> {
     );
   }
 
-  /// 开关云同步
+  /// 开关云同步。Web 端（离线缓存 + 云端权威）不允许关闭，避免离线改动无法上传。
   Future<void> setEnabled(bool value) async {
+    if (kIsWeb && !value) return;
     await _persist((_current ?? const SyncSettings()).copyWith(enabled: value));
   }
 
