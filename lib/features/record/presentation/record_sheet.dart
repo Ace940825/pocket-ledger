@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,7 +45,6 @@ import '../../../features/savings/presentation/savings_page.dart'
     show SavingsGoalTile;
 import '../../../features/savings/providers/savings_providers.dart';
 import '../../../features/settings/providers/sync_settings_providers.dart';
-import '../domain/refund_amount.dart';
 import '../../../providers/app_providers.dart';
 import '../../../routing/app_router.dart';
 import '../../../shared/models/money.dart';
@@ -65,6 +65,7 @@ import '../../investment/data/market/security_meta_repository.dart';
 import '../../investment/presentation/widgets/security_candidate_tile.dart';
 import '../../investment/providers/investment_providers.dart';
 import '../../tags/presentation/tag_sheet.dart';
+import '../domain/refund_amount.dart';
 import '../providers/recording_settings_provider.dart';
 import '../record_tab.dart';
 import 'account_picker_sheet.dart';
@@ -1238,6 +1239,10 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
       _toast('请输入大于 0 的金额');
       return;
     }
+    // Web 端新选图片暂存在内存 data URI：写库前先上传 R2 换成 /api/file/<key>，
+    // 避免原始字节随同步推送进 D1，且保证其他设备可查看。仅含新图的 Web 保存会等待上传。
+    if (!await _prepareWebAttachments()) return;
+
     final String bookId = ref.read(currentBookIdProvider);
     final int occurredAt = _occurredAt.toUtc().millisecondsSinceEpoch;
 
@@ -1407,8 +1412,9 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
 
           final int originalTotalMinor = _refundOriginalTotalMinor;
           final String originalAmounts = _refundOriginals
-              .map((Transaction t) =>
-                  Money.fromMinor(refundableMinor(t)).format())
+              .map(
+                (Transaction t) => Money.fromMinor(refundableMinor(t)).format(),
+              )
               .join(' + ');
           final String aaDetail = _refundMode == RefundMode.aa
               ? '，AA：$_aaHeadcount 人${_aaIncludeSelf ? '（含自己）' : '（不含自己）'}'
@@ -6055,8 +6061,8 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(11),
-              child: Image.file(
-                File(path),
+              child: Image(
+                image: resolveImageProvider(path, _attachmentBaseUrl),
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Center(
                   child: LineIcon(
@@ -7781,12 +7787,34 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     }
   }
 
-  /// 把系统返回的临时图片复制到应用私有附件目录，返回持久化后的绝对路径。
+  /// 把系统返回的临时图片转为可持久化引用的地址。
   ///
-  /// image_picker 返回的路径多在系统缓存/临时区，重启或清理后可能失效；
-  /// 复制到 `<appDocs>/attachments/` 才能保证长期可读（与流水一起持久化）。
+  /// - 原生：复制到 `<appDocs>/attachments/`，返回应用私有绝对路径，
+  ///   保证重启/清理缓存后仍长期可读；
+  /// - Web：无应用私有文件目录（`path_provider` 与 `dart:io File` 均不可用），
+  ///   读取字节后以 `data:image/...;base64,...` 在页面内暂存预览；
+  ///   保存记账时由 [_prepareWebAttachments] 上传到 R2 并替换为远程 URL，
+  ///   确保 data URI 不会写入数据库或同步队列。
   Future<String?> _copyPickedImageToStorage(XFile file) async {
     try {
+      if (kIsWeb) {
+        final Uint8List bytes = await file.readAsBytes();
+        final String ext = p.extension(file.path).toLowerCase();
+        final String fromExt = switch (ext) {
+          '.png' => 'image/png',
+          '.webp' => 'image/webp',
+          '.gif' => 'image/gif',
+          '.bmp' => 'image/bmp',
+          '.heic' || '.heif' => 'image/heic',
+          _ => 'image/jpeg',
+        };
+        // image_picker 在 Web 上返回的 XFile.mimeType 由浏览器给出，比临时路径
+        // 后缀更可靠；优先采用它，保证 R2 的 key 后缀与真实图片格式一致。
+        final String reported = file.mimeType ?? '';
+        final String mime =
+            reported.startsWith('image/') ? reported : fromExt;
+        return 'data:$mime;base64,${base64Encode(bytes)}';
+      }
       final Directory docs = await getApplicationDocumentsDirectory();
       final Directory dir = Directory(p.join(docs.path, 'attachments'));
       if (!await dir.exists()) await dir.create(recursive: true);
@@ -7807,6 +7835,34 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
       _toast('图片保存失败：$e');
       return null;
     }
+  }
+
+  /// Web 端保存前把内存里的 data URI 图片逐张上传 R2，原地替换为 `/api/file/<key>`。
+  ///
+  /// 返回 `false` 表示存在未完成上传的图片（已 toast 提示），调用方应中止保存：
+  /// 绝不让 data URI 落入数据库或同步队列（否则 D1 payload 膨胀且换端显示破图）。
+  /// 原生端与不含新图的保存直接返回 `true`，行为零变化。
+  Future<bool> _prepareWebAttachments() async {
+    if (!kIsWeb) return true;
+    if (!_attachmentPaths.any(isDataAttachmentUrl)) return true;
+
+    final SyncAdapter adapter = ref.read(syncAdapterProvider);
+    if (!await adapter.isAvailable()) {
+      _toast('当前离线，图片需联网后才能保存');
+      return false;
+    }
+    for (int i = 0; i < _attachmentPaths.length; i++) {
+      final String path = _attachmentPaths[i];
+      if (!isDataAttachmentUrl(path)) continue;
+      final String key = '${const Uuid().v7()}${dataAttachmentExtension(path)}';
+      try {
+        _attachmentPaths[i] = await adapter.uploadFile(path, remoteKey: key);
+      } catch (e) {
+        _toast('图片上传失败：$e');
+        return false;
+      }
+    }
+    return true;
   }
 
   /// 获取当前 GPS 坐标并逆地理编码成地名，写入 [_locLat]/[_locLng]/[_locName]。
@@ -8025,7 +8081,7 @@ class _RecordSheetState extends ConsumerState<RecordSheet>
     bool unchanged = current != null && current.length == finalUrls.length;
     if (unchanged) {
       for (int i = 0; i < finalUrls.length; i++) {
-        if (current![i] != finalUrls[i]) {
+        if (current[i] != finalUrls[i]) {
           unchanged = false;
           break;
         }
@@ -9889,7 +9945,10 @@ class _ImageSourceSheetState extends State<ImageSourceSheet> {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: Image.file(File(path), fit: BoxFit.cover),
+            child: Image(
+              image: resolveImageProvider(path, Env.syncBaseUrl),
+              fit: BoxFit.cover,
+            ),
           ),
         ),
       ),
@@ -9945,21 +10004,21 @@ class _ImageSourceSheetState extends State<ImageSourceSheet> {
       clipBehavior: Clip.none,
       children: <Widget>[
         Positioned.fill(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.file(
-              File(path),
-              fit: BoxFit.cover,
-              errorBuilder: (_, Object e, StackTrace? st) => Container(
-                color: context.forest.surfaceContainerHighest,
-                child: LineGlyph(
-                  Icons.broken_image_outlined,
-                  size: 22,
-                  color: context.forest.onSurfaceVariant,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image(
+                image: resolveImageProvider(path, Env.syncBaseUrl),
+                fit: BoxFit.cover,
+                errorBuilder: (_, Object e, StackTrace? st) => Container(
+                  color: context.forest.surfaceContainerHighest,
+                  child: LineGlyph(
+                    Icons.broken_image_outlined,
+                    size: 22,
+                    color: context.forest.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
-          ),
         ),
         Positioned(
           right: -6,

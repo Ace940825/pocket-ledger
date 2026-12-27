@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -27,12 +28,61 @@ bool isRemoteAttachmentUrl(String url) =>
     url.startsWith('/api/file/') ||
     url.startsWith('/uploads/');
 
+/// 是否为 Web 端选图后暂存在内存里的 data URI（`data:image/...;base64,...`）。
+///
+/// Web 无应用私有文件目录，选中的图片先以 data URI 在页面内预览，
+/// 保存记账时经 `MultipartFile.fromBytes` 上传到 R2 并替换为 `/api/file/<key>`，
+/// 因此 data URI 不会进入数据库或同步队列。
+bool isDataAttachmentUrl(String url) => url.startsWith('data:image/');
+
+/// 从 data URI 中解析出原始字节（供字节上传复用）。
+Uint8List decodeDataAttachmentBytes(String url) {
+  final int comma = url.indexOf(',');
+  if (comma < 0) {
+    throw const FormatException('无效的 data URI：缺少逗号分隔');
+  }
+  return base64Decode(url.substring(comma + 1));
+}
+
+/// 解析 data URI 的 MIME 类型（默认 `image/jpeg`）。
+String dataAttachmentMime(String url) {
+  final int comma = url.indexOf(',');
+  final int headerEnd = comma > 0 ? comma : url.length;
+  final int semi = url.indexOf(';', 5);
+  final int end = (semi > 5 && semi < headerEnd) ? semi : headerEnd;
+  final String mime = url.substring(5, end).toLowerCase();
+  return mime.startsWith('image/') ? mime : 'image/jpeg';
+}
+
+/// 依据 data URI 的 MIME 推导文件扩展名（用于 R2 对象的 Content-Type 与 key）。
+String dataAttachmentExtension(String url) {
+  final String mime = dataAttachmentMime(url);
+  final String sub = mime.substring('image/'.length);
+  switch (sub) {
+    case 'png':
+      return '.png';
+    case 'webp':
+      return '.webp';
+    case 'gif':
+      return '.gif';
+    case 'bmp':
+      return '.bmp';
+    case 'heic':
+    case 'heif':
+      return '.heic';
+    default:
+      return '.jpg';
+  }
+}
+
 /// 把附件地址解析为可直接用于 [NetworkImage] 的绝对 URL。
 ///
+/// - data URI（Web 内存预览）：原样返回；
 /// - 绝对 http(s) 地址：原样返回；
 /// - 以 `/` 开头的相对地址：拼接 [baseUrl]（容错去掉末尾斜杠）；
 /// - 其余（本机绝对路径）：原样返回，交由 [FileImage] 处理。
 String resolveAttachmentUrl(String url, String baseUrl) {
+  if (isDataAttachmentUrl(url)) return url;
   if (url.startsWith('http://') || url.startsWith('https://')) return url;
   // 本机绝对路径同样以 `/` 开头，不能当相对地址拼接 baseUrl。
   if (!isRemoteAttachmentUrl(url)) return url;
@@ -58,10 +108,14 @@ List<String>? parseAttachmentUrls(String? json) {
 }
 
 /// 根据地址类型构造对应的 [ImageProvider]。
-ImageProvider resolveImageProvider(String url, String baseUrl) =>
-    isRemoteAttachmentUrl(url)
-        ? NetworkImage(resolveAttachmentUrl(url, baseUrl))
-        : FileImage(File(url));
+ImageProvider resolveImageProvider(String url, String baseUrl) {
+  if (isDataAttachmentUrl(url)) {
+    return MemoryImage(decodeDataAttachmentBytes(url));
+  }
+  return isRemoteAttachmentUrl(url)
+      ? NetworkImage(resolveAttachmentUrl(url, baseUrl))
+      : FileImage(File(url));
+}
 
 /// 附件缩略图。点击查看大图；[showDelete] 为 true 时在右上角显示删除按钮。
 class AttachmentThumb extends StatelessWidget {

@@ -20,7 +20,7 @@
  * 鉴权：请求头 Authorization: Bearer <API_TOKEN>（未配置 API_TOKEN 时关闭鉴权，仅用于本地调试）
  */
 
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 
 type Bindings = {
@@ -49,8 +49,18 @@ app.use(
   }),
 );
 
-/** 鉴权中间件：未配置 API_TOKEN 时放行（本地调试用）。 */
-app.use('/api/*', async (c, next) => {
+/**
+ * 鉴权中间件：未配置 API_TOKEN 时放行（本地调试用）。
+ *
+ * 只保护数据同步与上传接口；`/api/file/:key` 是只读图片资源，
+ * Flutter 的 `NetworkImage` / 浏览器 `<img>` 无法附加 Authorization 头，
+ * 因此按「持不可枚举 key 即可读」的 capability URL 放行，
+ * 否则各端（含 Web）加载云端附件都会 401 显示破图。
+ */
+const requireAuth: MiddlewareHandler<{ Bindings: Bindings }> = async (
+  c,
+  next,
+) => {
   const expect = c.env.API_TOKEN;
   if (expect && expect.length > 0) {
     const auth = c.req.header('Authorization') ?? '';
@@ -60,7 +70,9 @@ app.use('/api/*', async (c, next) => {
     }
   }
   await next();
-});
+};
+app.use('/api/sync/*', requireAuth);
+app.use('/api/upload', requireAuth);
 
 const scopeOf = (c: { env: Bindings }) => c.env.SYNC_SCOPE || 'default';
 

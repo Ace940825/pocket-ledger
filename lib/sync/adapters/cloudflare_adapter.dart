@@ -3,6 +3,7 @@ import 'package:retry/retry.dart';
 
 import '../../core/config/env.dart';
 import '../../core/errors/failures.dart';
+import '../../shared/widgets/attachment_viewer.dart';
 import '../sync_adapter.dart';
 
 /// Cloudflare D1 + Workers + R2 同步适配器（默认方案）。
@@ -130,8 +131,25 @@ class CloudflareAdapter implements SyncAdapter {
   Future<String> uploadFile(String localPath, {String? remoteKey}) async {
     return _withRetry(() async {
       try {
+        // Web 端没有应用私有文件目录：选中的图片在内存中以 data URI 暂存，
+        // 这里解码为字节流上传，绕开 `dart:io File` / `MultipartFile.fromFile`。
+        final MultipartFile file;
+        if (isDataAttachmentUrl(localPath)) {
+          final String mime = dataAttachmentMime(localPath);
+          final String ext = dataAttachmentExtension(localPath);
+          final String filename = remoteKey ?? 'upload$ext';
+          final String mimeSub = mime.substring('image/'.length);
+          file = MultipartFile.fromBytes(
+            decodeDataAttachmentBytes(localPath),
+            filename: filename,
+            contentType: DioMediaType('image', mimeSub),
+          );
+        } else {
+          file = await MultipartFile.fromFile(localPath);
+        }
+
         final FormData formData = FormData.fromMap(<String, Object?>{
-          'file': await MultipartFile.fromFile(localPath),
+          'file': file,
           if (remoteKey != null) 'key': remoteKey,
         });
 
